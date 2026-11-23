@@ -51,6 +51,7 @@ def main():
     frappe.get_doc({"doctype": "User Permission", "user": USERS["buyer"], "allow": "Customer",
                     "for_value": buyer.name, "apply_to_all_doctypes": 1}).insert()
     frappe.db.set_single_value("Stock Settings", "enable_stock_reservation", 1)
+    frappe.db.set_single_value("System Settings", "time_zone", "UTC")
     administrator = frappe.get_doc("User", "Administrator")
     administrator.api_key = "juniperowner"
     administrator.api_secret = os.environ["WAREHOUSE_ADMIN"]
