@@ -14,7 +14,7 @@ wait-for-it -t 120 redis:6379
 if [[ ! -e sites/warehouse.local/site_config.json ]]; then
   bench new-site --mariadb-user-host-login-scope='%' --admin-password "$WAREHOUSE_ADMIN" --db-root-password "$DB_ROOT_PASSWORD" --install-app erpnext --set-default warehouse.local
   bench --site warehouse.local install-app warehouse_ops
-  env/bin/python -B /opt/warehouse/bootstrap.py
+  (cd sites && ../env/bin/python -B /opt/warehouse/bootstrap.py)
   touch sites/warehouse.local/.juniper-ready
 fi
 test -f sites/warehouse.local/.juniper-ready || { echo "Site bootstrap is incomplete" >&2; exit 1; }
