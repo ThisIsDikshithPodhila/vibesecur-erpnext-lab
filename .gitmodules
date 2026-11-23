@@ -1,0 +1,4 @@
+[submodule "upstream/erpnext"]
+	path = upstream/erpnext
+	url = https://github.com/frappe/erpnext.git
+	shallow = true

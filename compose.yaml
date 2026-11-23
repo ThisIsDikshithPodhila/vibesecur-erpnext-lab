@@ -1,0 +1,30 @@
+services:
+  db:
+    image: mariadb:11.8.5@sha256:345fa26d595e8c7fe298e0c4098ed400356f502458769c8902229b3437d6da2b
+    environment:
+      MARIADB_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:?required}
+    command: [--character-set-server=utf8mb4, --collation-server=utf8mb4_unicode_ci, --innodb-snapshot-isolation=OFF]
+    volumes: [database:/var/lib/mysql]
+  redis:
+    image: redis:6.2.21-alpine@sha256:2da4679295e9402100d6ddafe65705f0fefc4173ff7bd0968c1c09f14e940779
+  warehouse:
+    build:
+      context: .
+      dockerfile: customer/Dockerfile
+    depends_on: [db, redis]
+    environment:
+      DB_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:?required}
+      WAREHOUSE_ADMIN: ${WAREHOUSE_ADMIN:?required}
+      CLERK_SECRET: ${CLERK_SECRET:?required}
+      STOCK_SECRET: ${STOCK_SECRET:?required}
+      BUYER_SECRET: ${BUYER_SECRET:?required}
+    volumes: [sites:/home/frappe/frappe-bench/sites]
+  client:
+    profiles: [operator]
+    image: python:3.12-bookworm@sha256:4209fae09a3e20afd863e528bfddc235da5fd5977983e1996cd54cc9a72e6267
+    working_dir: /customer
+    volumes: [./customer:/customer:ro]
+    environment: [ERP_KEY, ERP_SECRET]
+volumes:
+  database: {}
+  sites: {}

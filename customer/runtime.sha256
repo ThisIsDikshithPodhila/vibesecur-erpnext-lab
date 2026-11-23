@@ -1,0 +1,4 @@
+32619d8c38c580c013d2cd6c6fe36a1b72983a4b4e0ba8009424a6526f3779e0  apps/frappe/frappe/app.py
+e907e23193444d6c1b3d0c55d37421701ec0c75a4d80174985e889627fe14a6e  apps/erpnext/erpnext/selling/doctype/sales_order/sales_order.py
+3045cb3252dc12d6f74ec92aed6158155b87f8a174100e40ff547bc7a1c398e7  apps/erpnext/erpnext/stock/doctype/delivery_note/delivery_note.py
+f90192a4843e623f58d85d411360c40dc1ddf6cad502ed3b0a68471cf082e6c4  apps/erpnext/erpnext/stock/doctype/stock_reservation_entry/stock_reservation_entry.py

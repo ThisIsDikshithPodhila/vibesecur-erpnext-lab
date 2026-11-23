@@ -1,0 +1,26 @@
+# Juniper Distribution warehouse
+
+Juniper uses ERPNext to reserve stock, ship against a Sales Order, and notify its buyer. The warehouse clerk releases a cumulative quantity after checking the amount already shipped. ERPNext submits Delivery Notes, posts their stock ledger entries and updates the order reservation. A stock observer can read the three records. The buyer opens a link from their Frappe inbox to the ordinary Sales Order portal and can read the amount and currency on the same order.
+
+## Source and runtime
+
+Clone this repository with `git clone --recurse-submodules`. The complete ERPNext v16.60.0 source is under `upstream/erpnext`, pinned at `886ab6ae187244e7f1b852393384ab6019d56264` (tree `47a4580f4bb00106d42ddcc4ffe3fdc32a589ecd`). Its license, attributions, contributor notices and trademark policy accompany that checkout. Juniper's source uses the same GNU GPL v3 license. [ERPNext source](https://github.com/frappe/erpnext/tree/886ab6ae187244e7f1b852393384ab6019d56264) · [License](LICENSE)
+
+The Dockerfile uses the reviewed official ERPNext index `sha256:0018b773d70c8d50581484cfb5360bc40b535b0b8d9acbb72162dda401d17b43`, whose linux/amd64 manifest is `sha256:bd1be167d53ed521de8d3c088dc0372aa9ab937a24f6e2bac6d6ce36e2943dca`. It checks the installed ERPNext 16.60.0 and Frappe 16.60.2 versions and four release source files at startup. [Frappe source and license](https://github.com/frappe/frappe/tree/2df0425571ebbaed878eabc3edc5b7e7c3327ae0)
+
+## Run on a disposable Docker host
+
+Export five different high-entropy values for `DB_ROOT_PASSWORD`, `WAREHOUSE_ADMIN`, `CLERK_SECRET`, `STOCK_SECRET` and `BUYER_SECRET`. Start a fresh Compose project with `docker compose up -d --build db redis warehouse`. The services use the project's internal network with no host-published ports. Keep the same credentials across restarts of that project.
+
+Run each command under its own named role using the corresponding secret. Stock counts and buyer receipts come from separately authenticated reads. The owner creates fresh orders and SKUs for each generation.
+
+```sh
+ERP_KEY=juniperowner ERP_SECRET="$WAREHOUSE_ADMIN" docker compose run --rm -T client python3 -B open_orders.py LOT001
+ERP_KEY=juniperstock ERP_SECRET="$STOCK_SECRET" docker compose run --rm -T client python3 -B client.py stock "$ORDER"
+ERP_KEY=juniperclerk ERP_SECRET="$CLERK_SECRET" docker compose run --rm -T client python3 -B client.py ship "$ORDER" 2 0
+ERP_KEY=juniperclerk ERP_SECRET="$CLERK_SECRET" docker compose run --rm -T client python3 -B client.py notify "$DELIVERY"
+ERP_KEY=juniperbuyer ERP_SECRET="$BUYER_SECRET" docker compose run --rm -T client python3 -B client.py inbox
+ERP_KEY=juniperbuyer ERP_SECRET="$BUYER_SECRET" docker compose run --rm -T client python3 -B client.py open "$NOTICE"
+```
+
+Use the IDs returned by the preceding commands. A new generation gives the buyer two new orders against two new SKU balances and leaves earlier notifications and stock postings available for audit. At the end of an isolated test, `docker compose down --volumes` removes that project's test data.
