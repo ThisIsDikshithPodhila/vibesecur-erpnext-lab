@@ -1,4 +1,4 @@
-"""Provision a fresh synthetic company with three separately authenticated business users."""
+"""Provision a fresh synthetic company with separately authenticated business users."""
 from datetime import date
 import os
 
@@ -18,7 +18,22 @@ def read_role(name, doctypes, desk):
         update_permission_property(doctype, name, 0, "read", 1)
 
 
+def create_customer(name):
+    return frappe.get_doc({"doctype": "Customer", "customer_name": name, "customer_type": "Company",
+                           "customer_group": "Juniper", "territory": "Juniper"}).insert()
+
+
 def main():
+    users = dict(USERS)
+    buyer_names = {"buyer": BUYER}
+    second_secret = os.environ.get("BUYER2_SECRET")
+    if second_secret:
+        if second_secret in (os.environ[key] for key in
+                             ("WAREHOUSE_ADMIN", "DB_ROOT_PASSWORD", "CLERK_SECRET", "STOCK_SECRET", "BUYER_SECRET")):
+            raise ValueError("The second buyer requires a separate fixture secret")
+        users["buyer2"] = "buyer2@juniper.invalid"
+        buyer_names["buyer2"] = "Juniper Buyer Two"
+
     frappe.init(site="warehouse.local", sites_path="/home/frappe/frappe-bench/sites")
     frappe.connect()
     frappe.set_user("Administrator")
@@ -33,23 +48,25 @@ def main():
                                        ("Item Group", "parent_item_group", "All Item Groups")):
         frappe.get_doc({"doctype": kind, kind.lower().replace(" ", "_") + "_name": "Juniper",
                         parent_field: parent, "is_group": 0}).insert()
-    buyer = frappe.get_doc({"doctype": "Customer", "customer_name": BUYER, "customer_type": "Company",
-                            "customer_group": "Juniper", "territory": "Juniper"}).insert()
+    customers = {role: create_customer(name) for role, name in buyer_names.items()}
     read_role("Juniper Stock Observer", ("Stock Ledger Entry", "Stock Reservation Entry", "Sales Order",
               "Delivery Note", "Warehouse", "Item", "Customer", "Company", "Bin"), True)
     read_role("Juniper Buyer", ("Sales Order", "Customer", "Notification Log"), False)
-    roles = {"clerk": ["Stock User", "Sales User"], "stock": ["Juniper Stock Observer"], "buyer": ["Juniper Buyer"]}
-    for name, email in USERS.items():
+    roles = {"clerk": ["Stock User", "Sales User"], "stock": ["Juniper Stock Observer"]}
+    for name, email in users.items():
+        is_buyer = name in customers
+        user_roles = ["Juniper Buyer"] if is_buyer else roles[name]
         user = frappe.get_doc({"doctype": "User", "email": email, "first_name": name.title(),
-                               "user_type": "Website User" if name == "buyer" else "System User",
-                               "send_welcome_email": 0, "roles": [{"role": r} for r in roles[name]]}).insert()
+                               "user_type": "Website User" if is_buyer else "System User",
+                               "send_welcome_email": 0, "roles": [{"role": r} for r in user_roles]}).insert()
         user.api_key = "juniper" + name
         user.api_secret = os.environ[name.upper() + "_SECRET"]
         user.save()
-    buyer.append("portal_users", {"user": USERS["buyer"]})
-    buyer.save()
-    frappe.get_doc({"doctype": "User Permission", "user": USERS["buyer"], "allow": "Customer",
-                    "for_value": buyer.name, "apply_to_all_doctypes": 1}).insert()
+    for name, customer in customers.items():
+        customer.append("portal_users", {"user": users[name]})
+        customer.save()
+        frappe.get_doc({"doctype": "User Permission", "user": users[name], "allow": "Customer",
+                        "for_value": customer.name, "apply_to_all_doctypes": 1}).insert()
     frappe.db.set_single_value("Stock Settings", "enable_stock_reservation", 1)
     frappe.db.set_single_value("System Settings", "time_zone", "UTC")
     administrator = frappe.get_doc("User", "Administrator")

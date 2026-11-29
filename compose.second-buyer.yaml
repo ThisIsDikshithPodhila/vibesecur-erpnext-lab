@@ -1,0 +1,4 @@
+services:
+  warehouse:
+    environment:
+      BUYER2_SECRET: ${BUYER2_SECRET:?required for the supplemental fixture}
