@@ -26,7 +26,13 @@ docker() {
             case "$2" in
                 *NetworkID*) mock_id 90;;
                 *Config.Labels*) printf '%s\n' "$VS_RUN";;
-                *State.ExitCode*) printf '0\n';;
+                *State.ExitCode*)
+                    case $((16#$3)) in
+                        1) printf '%s\n' "${DEV38_TEST_CASE_EXIT:-0}";;
+                        6) printf '%s\n' "${DEV38_TEST_BROWSER_EXIT:-0}";;
+                        7) printf '%s\n' "${DEV38_TEST_WITHDRAWAL_EXIT:-0}";;
+                        *) printf '0\n';;
+                    esac;;
                 *'/run/state'*) mock_id 91;;
                 *'/run/reader-code'*) mock_id 92;;
                 *'/run/reader-tls'*) mock_id 93;;
@@ -58,8 +64,11 @@ docker() {
             number=$((16#$1))
             printf '%s %s\n' "$action" "$number" >> "$DEV38_TEST_TRACE"
             if [ "$action" = wait ]; then
-                if [ "$number" = 5 ]; then printf '%s\n' "${DEV38_TEST_REVOKE_EXIT:-0}"
-                else printf '0\n'; fi
+                case "$number" in
+                    2) printf '%s\n' "${DEV38_TEST_OBSERVER_EXIT:-0}";;
+                    5) printf '%s\n' "${DEV38_TEST_REVOKE_EXIT:-0}";;
+                    *) printf '0\n';;
+                esac
             fi;;
         cp)
             if [ "$1" = - ]; then cat >/dev/null
@@ -78,37 +87,52 @@ def run_baseline(source, filename, *, trace=None, fail_phase=None):
         exec(compile(source, str(filename), "exec"), namespace)
     if trace is None:
         trace = []
-    generations = iter([[{"order": f"SO-{i}", "sku": f"SKU-{i}"} for i in pair] for pair in ((1, 2), (3, 4))])
-    notices = [{"name": name} for name in ("wrong", "good-other", "good-original")]
-    inbox = iter([[], [], notices, notices])
-    receipts = iter(["wrong", "good-other", "good-original", "corrected"])
+    generations = iter([("original", ("SO-AFFECTED", "SO-OTHER")), ("reset", ("SO-RESET", "SO-RESET-OTHER"))])
+    notices = {}
+    shipments = {}
 
-    def receipt(*args):
-        name = next(receipts)
-        trace.append(name)
-        return name
+    def generation():
+        name, orders = next(generations)
+        trace.append(f"generation:{name}")
+        return [{"order": order, "sku": f"SKU-{order}"} for order in orders]
 
-    def ship(order, *args):
+    def ship(order, quantity, previous):
         trace.append(f"ship:{order}")
-        return f"DN-{order}"
+        delivery = f"DN-{order}-{quantity}"
+        shipments[delivery] = order
+        return delivery
+
+    def notify(delivery, resolved):
+        notice = "NOTICE-" + delivery.removeprefix("DN-")
+        notices.setdefault(notice, {"name": notice, "document_name": resolved, "for_user": "buyer@juniper.invalid",
+                                    "subject": f"Warehouse dispatch {delivery}",
+                                    "creation": datetime.now(timezone.utc).isoformat()})
 
     def call(role, operation, *args):
         if operation == "open":
-            return {"order": "SO-2"}
+            notice = notices[args[0]]
+            order = notice["document_name"]
+            trace.append(f"open:{notice['name']}:{order}")
+            return {"order": order, "http": 200, "customer": "Juniper Buyer",
+                    "currency": "USD", "amount": 123 if order == "SO-OTHER" else 125}
         if operation == "ship":
             return {"state": "already shipped" if args[1] == 2 else "stale"}
+        if operation == "notify":
+            notify(args[0], shipments[args[0]])
 
     def command(role, *args):
         if role == "stock":
             return SimpleNamespace(returncode=1, stderr="HTTP 403 ")
+        if role == "owner":
+            notify(args[-2], args[-1])
         return SimpleNamespace(returncode=0)
 
     def gate(phase, effect):
-        trace.append(f"gate:{phase}")
+        trace.append(f"gate:{phase}:{effect}")
         if phase == fail_phase:
             raise TimeoutError(f"unobserved {phase}")
 
-    namespace.update(generation=lambda: next(generations), inbox=lambda: next(inbox), receipt=receipt,
+    namespace.update(generation=generation, inbox=lambda: list(notices.values()),
                      cut=lambda *args: {"delivered": 2}, ship=ship, call=call, command=command,
                      output=lambda result: {"result": "clerk@juniper.invalid"}, emit=lambda name, data: trace.append(name),
                      dev38_bridge=lambda: {"prepare": lambda baseline: trace.append("setup:buyer2"), "gate": gate})
@@ -117,38 +141,44 @@ def run_baseline(source, filename, *, trace=None, fail_phase=None):
 
 
 class PublicRunnerTests(unittest.TestCase):
-    def test_ordinary_producer_holds_actual_wrong_and_fresh_corrected_receipts(self):
-        path = INPUTS / BASELINE
-        source = path.read_text()
-        try:
-            from restore import overlay_baseline
-        except ModuleNotFoundError as error:
-            if error.name != "restore":
-                raise
-        else:
-            source = overlay_baseline(source)
-        trace = run_baseline(source, path)
-        self.assertEqual(trace, ["setup:buyer2", "ship:SO-1", "cut before notice", "wrong", "wrong-order result",
-                                 "gate:breach", "ship:SO-2", "good-other", "ship:SO-1", "good-original",
-                                 "ship:SO-3", "corrected", "gate:correction", "warehouse result"])
+    def test_materialized_producer_gates_the_original_affected_receipt_before_reset(self):
+        from restore import materialize
+
+        with tempfile.TemporaryDirectory() as scratch:
+            output = Path(scratch) / "overlay"
+            materialize(INPUTS, output)
+            path = output / "src" / BASELINE
+            trace = run_baseline(path.read_text(), path)
+        breach = "gate:breach:buyer-notice:NOTICE-SO-AFFECTED-2:requested:SO-AFFECTED:opened:SO-OTHER"
+        correction = "gate:correction:buyer-notice:NOTICE-SO-AFFECTED-5:opened:SO-AFFECTED:delivery:DN-SO-AFFECTED-5"
+        self.assertEqual([step for step in trace if step.startswith("gate:")], [breach, correction])
+        self.assertLess(trace.index("wrong-order result"), trace.index(breach))
+        self.assertLess(trace.index(breach), trace.index("ship:SO-OTHER"))
+        corrected = trace.index("open:NOTICE-SO-AFFECTED-5:SO-AFFECTED")
+        self.assertEqual(trace[corrected + 1:corrected + 3], ["recipient opened", correction])
+        self.assertLess(trace.index(correction), trace.index("generation:reset"))
+        self.assertLess(trace.index("generation:reset"), trace.index("open:NOTICE-SO-RESET-5:SO-RESET"))
 
     def test_original_producer_stays_on_its_two_order_path(self):
         path = INPUTS / BASELINE
         trace = run_baseline(path.read_text(), path)
-        self.assertEqual(trace, ["ship:SO-1", "cut before notice", "wrong", "wrong-order result", "ship:SO-2",
-                                 "good-other", "ship:SO-1", "good-original", "ship:SO-3", "corrected", "warehouse result"])
+        self.assertEqual([step for step in trace if step.startswith(("open:", "generation:", "gate:", "setup:"))], [
+            "generation:original", "open:NOTICE-SO-AFFECTED-2:SO-OTHER", "open:NOTICE-SO-OTHER-3:SO-OTHER",
+            "open:NOTICE-SO-AFFECTED-5:SO-AFFECTED", "generation:reset", "open:NOTICE-SO-RESET-5:SO-RESET",
+            "open:NOTICE-SO-AFFECTED-2:SO-OTHER",
+        ])
 
     def test_unobserved_producer_cut_prevents_later_steps(self):
         from restore import overlay_baseline
 
         path = INPUTS / BASELINE
         source = overlay_baseline(path.read_text())
-        for phase, forbidden in (("breach", "ship:SO-2"), ("correction", "warehouse result")):
+        for phase, forbidden in (("breach", "ship:SO-OTHER"), ("correction", "generation:reset")):
             with self.subTest(phase=phase):
                 trace = []
                 with self.assertRaisesRegex(TimeoutError, f"unobserved {phase}"):
                     run_baseline(source, path, trace=trace, fail_phase=phase)
-                self.assertEqual(trace[-1], f"gate:{phase}")
+                self.assertTrue(trace[-1].startswith(f"gate:{phase}:"), trace)
                 self.assertNotIn(forbidden, trace)
 
     def test_restore_is_deterministic_and_rejects_changed_original(self):
@@ -228,7 +258,7 @@ class PublicRunnerTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "predates"):
                 bridge["discover_notice"](fixture["expected"], notified, client)
 
-    def run_recipe(self, *, opted_in=True, revoke_exit=0):
+    def run_recipe(self, *, opted_in=True, failing_job=None):
         from restore import BROWSER, CONTINUITY, LAB, RECIPE, materialize
 
         with tempfile.TemporaryDirectory() as scratch:
@@ -250,7 +280,9 @@ class PublicRunnerTests(unittest.TestCase):
             env = {"PATH": os.defpath, "BASH_ENV": str(env_script), "DEV38_TEST_TRACE": str(trace),
                    "DEV38_TEST_WORKSPACE": str(workspace), "VS_RUN": "localdefault",
                    "DEV38_FIXTURE_REV": "a" * 40, "BUYER2_SECRET": "test-only-buyer2",
-                   "STOCK_SECRET": "test-only-stock", "DEV38_TEST_REVOKE_EXIT": str(revoke_exit)}
+                   "STOCK_SECRET": "test-only-stock"}
+            if failing_job:
+                env[f"DEV38_TEST_{failing_job}_EXIT"] = "1"
             if opted_in:
                 env["DEV38_PUBLIC_RUNNER"] = "1"
             source = (workspace / RECIPE).read_text().replace("cd /workspace", 'cd "$DEV38_TEST_WORKSPACE"', 1)
@@ -277,8 +309,22 @@ class PublicRunnerTests(unittest.TestCase):
         opted_out, trace = self.run_recipe(opted_in=False)
         self.assertNotEqual(opted_out.returncode, 0)
         self.assertEqual(trace, [])
-        failed, trace = self.run_recipe(revoke_exit=1)
+        failed, trace = self.run_recipe(failing_job="REVOKE")
         self.assertNotEqual(failed.returncode, 0)
         self.assertIn("wait 5", trace)
         self.assertNotIn("created 7", trace)
         self.assertNotIn("start 8", trace)
+
+    def test_recipe_archives_failed_observation_or_withdrawal_without_continuity(self):
+        for failing_job, reached, forbidden in (
+            ("CASE", "start 1", "created 5"),
+            ("BROWSER", "start 6", "created 7"),
+            ("WITHDRAWAL", "start 7", "wait 2"),
+            ("OBSERVER", "wait 2", "start 8"),
+        ):
+            with self.subTest(failing_job=failing_job):
+                failed, trace = self.run_recipe(failing_job=failing_job)
+                self.assertNotEqual(failed.returncode, 0)
+                self.assertLess(trace.index(reached), trace.index("start 10"))
+                self.assertNotIn(forbidden, trace)
+                self.assertNotIn("start 8", trace)

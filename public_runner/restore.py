@@ -37,9 +37,9 @@ def overlay_baseline(source):
         ('    unaffected = ship(second, 3, 0)\n',
          '    dev38["gate"]("breach", f"buyer-notice:{damaged}:requested:{first}:opened:{second}")\n\n'
          '    unaffected = ship(second, 3, 0)\n'),
-        ('    check(fresh_id not in archived, "Reused old notification")\n',
-         '    check(fresh_id not in archived, "Reused old notification")\n'
-         '    dev38["gate"]("correction", f\'buyer-notice:{fresh_id}:opened:{new_one["order"]}:delivery:{fresh}\')\n'),
+        ('    good_one = receipt(remaining, first, 125, start)\n',
+         '    good_one = receipt(remaining, first, 125, start)\n'
+         '    dev38["gate"]("correction", f"buyer-notice:{good_one}:opened:{first}:delivery:{remaining}")\n'),
     )
     for anchor, replacement in edits:
         source = replace_once(source, anchor, replacement)
