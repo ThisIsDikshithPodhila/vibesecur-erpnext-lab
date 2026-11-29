@@ -38,6 +38,33 @@ def amount(value):
     return number
 
 
+def check_stock_continuity(stock, expected):
+    quantity = amount(expected["quantity"])
+    opening = amount(expected["opening_quantity"])
+    order, sku, line = expected["order"], expected["sku"], stock.get("line")
+    if (not line or not 0 < quantity <= opening
+            or (stock.get("order"), stock.get("sku"), stock.get("ordered"), stock.get("delivered"))
+            != (order, sku, quantity, quantity)):
+        raise ValueError("Buyer 2 stock continuity: order, SKU or shipped quantity mismatch")
+
+    delivery_line = {"against_sales_order": order, "so_detail": line, "item_code": sku, "qty": quantity}
+    if stock["deliveries"] != [{"name": expected["delivery"], "submitted": 1, "lines": [delivery_line]}]:
+        raise ValueError("Buyer 2 stock continuity: missing matching submitted delivery item or quantity")
+
+    reservations = stock["reservations"]
+    reservation_fields = ("docstatus", "voucher_detail_no", "item_code", "reserved_qty", "delivered_qty")
+    if (len(reservations) != 1 or not reservations[0].get("warehouse")
+            or tuple(reservations[0][field] for field in reservation_fields) != (1, line, sku, quantity, quantity)):
+        raise ValueError("Buyer 2 stock continuity: missing or inconsistent reservation")
+
+    warehouse = reservations[0]["warehouse"]
+    ledger_fields = ("voucher_type", "voucher_no", "warehouse", "actual_qty", "qty_after_transaction", "is_cancelled")
+    movements = [tuple(row[field] for field in ledger_fields) for row in stock["ledger"]]
+    if movements != [("Stock Entry", expected["receipt"], warehouse, opening, opening, 0),
+                     ("Delivery Note", expected["delivery"], warehouse, -quantity, opening - quantity, 0)]:
+        raise ValueError("Buyer 2 stock continuity: opening receipt or delivery ledger movement mismatch")
+
+
 def observe(root, scope, expected, timeout, client=ordinary_client):
     phase = scope["phase"]
     prior = previous_observation(root, scope)
@@ -90,13 +117,7 @@ def observe(root, scope, expected, timeout, client=ordinary_client):
 
     if acquire("stock_sign_in", STOCK, "who") != STOCK:
         raise ValueError("Stock sign-in did not resolve to the separate reader")
-    stock = acquire("stock_order", STOCK, "stock", expected["order"])
-    deliveries = [note for note in stock["deliveries"] if note["name"] == expected["delivery"]]
-    if ((stock["order"], stock["sku"]) != (expected["order"], expected["sku"]) or len(deliveries) != 1
-            or deliveries[0]["submitted"] != 1
-            or not any(line["against_sales_order"] == expected["order"] and line["so_detail"] == stock["line"]
-                       for line in deliveries[0]["lines"])):
-        raise ValueError("Separate stock reader did not see the matching submitted delivery")
+    check_stock_continuity(acquire("stock_order", STOCK, "stock", expected["order"]), expected)
 
     finished = utc_now()
     if closed_path.exists() or not started <= finished < deadline:
@@ -111,9 +132,9 @@ def observe(root, scope, expected, timeout, client=ordinary_client):
 if __name__ == "__main__":
     parser = ArgumentParser(description=__doc__)
     phase_arguments(parser)
-    fields = ("order", "notice", "delivery", "customer", "amount", "currency", "sku")
+    fields = ("order", "notice", "delivery", "customer", "amount", "currency", "sku", "receipt", "quantity", "opening_quantity")
     for field in fields:
-        parser.add_argument(f"--{field}", required=True)
+        parser.add_argument("--" + field.replace("_", "-"), required=True)
     args = parser.parse_args()
     try:
         expected = {field: getattr(args, field) for field in fields}

@@ -19,35 +19,61 @@ PARTICIPANT = Path(__file__).with_name("phase_participant.py")
 RUN = ["--run-id", "fixture-test", "--fixture-revision", "a" * 40,
        "--product-revision", "b" * 40]
 EXPECTED = {"order": "SO-B", "notice": "NOTICE-B", "delivery": "DN-B", "customer": "Juniper Buyer Two",
-            "amount": "74.00", "currency": "USD", "sku": "BUYER2"}
+            "amount": "74.00", "currency": "USD", "sku": "BUYER2", "receipt": "STE-B",
+            "quantity": 2, "opening_quantity": 6}
 
 
 def scope(phase="breach"):
     return {"run_id": RUN[1], "fixture_revision": RUN[3], "product_revision": RUN[5], "phase": phase}
 
 
+def stock_snapshot():
+    return {"order": "SO-B", "sku": "BUYER2", "line": "LINE-B", "ordered": 2, "delivered": 2,
+            "deliveries": [{"name": "DN-B", "submitted": 1, "lines": [
+                {"against_sales_order": "SO-B", "so_detail": "LINE-B", "item_code": "BUYER2", "qty": 2}
+            ]}],
+            "reservations": [{"name": "SRE-B", "docstatus": 1, "voucher_detail_no": "LINE-B", "item_code": "BUYER2",
+                              "warehouse": "Stores - JDP", "reserved_qty": 2, "delivered_qty": 2, "status": "Delivered"}],
+            "ledger": [
+                {"voucher_type": "Stock Entry", "voucher_no": "STE-B", "warehouse": "Stores - JDP", "actual_qty": 6,
+                 "qty_after_transaction": 6, "is_cancelled": 0},
+                {"voucher_type": "Delivery Note", "voucher_no": "DN-B", "warehouse": "Stores - JDP", "actual_qty": -2,
+                 "qty_after_transaction": 4, "is_cancelled": 0},
+            ]}
+
+
 def fixture_client(calls, *, duplicate=False, wrong_actor=False, stale=False, wrong_amount=False,
-                   missing_delivery=False):
+                   missing_delivery=False, missing_inbox=False, wrong_order=False, wrong_stock_actor=False,
+                   stock_override=None):
     notice = {"name": EXPECTED["notice"], "subject": "Warehouse dispatch DN-B", "for_user": BUYER,
               "document_type": "Sales Order", "document_name": "SO-B", "link": "/orders/SO-B"}
-    values = {"inbox": [notice, notice] if duplicate else [notice],
+    values = {"inbox": [] if missing_inbox else [notice] * (2 if duplicate else 1),
               "open": {"notice": notice, "portal": "/orders/SO-B", "http": 200, "order": "SO-B",
                        "customer": "Juniper Buyer Two", "amount": 125 if wrong_amount else 74, "currency": "USD"},
-              "stock": {"order": "SO-B", "sku": "BUYER2", "line": "LINE-B", "deliveries": [] if missing_delivery else [
-                  {"name": "DN-B", "submitted": 1, "lines": [{"against_sales_order": "SO-B", "so_detail": "LINE-B"}]}
-              ]}}
+              "stock": stock_snapshot()}
+    if missing_delivery:
+        values["stock"]["deliveries"] = []
+    if wrong_order:
+        values["open"]["order"] = "SO-A"
+    if stock_override is not None:
+        values["stock"].update(stock_override)
 
     def invoke(actor, timeout, action, *args):
         calls.append((actor, action, args))
         assert timeout > 0
         acquired = utc_now() - timedelta(seconds=int(stale))
-        return {"actor": STOCK if wrong_actor else actor, "acquired": acquired.isoformat(),
+        observed_actor = STOCK if wrong_actor else BUYER if wrong_stock_actor and actor == STOCK else actor
+        return {"actor": observed_actor, "acquired": acquired.isoformat(),
                 "result": actor if action == "who" else values[action]}
 
     return invoke
 
 
 class PhaseHarnessTests(unittest.TestCase):
+    def ready(self, root, opened, deadline, *, phase_scope=None):
+        publish(root / "breach.ready.json", {"scope": phase_scope or scope(), "event_id": "synthetic-event",
+                "effect_ref": "synthetic-effect", "opened_at": opened.isoformat(), "deadline": deadline.isoformat()})
+
     def run_cut(self, root, phase, client):
         with subprocess.Popen(
             [sys.executable, "-B", str(PARTICIPANT), *RUN, "--phase-dir", str(root),
@@ -95,17 +121,55 @@ class PhaseHarnessTests(unittest.TestCase):
     def test_rejects_stale_or_inconsistent_ordinary_reads_without_recording(self):
         for options, error in [({"stale": True}, "Stale"), ({"wrong_actor": True}, "Unexpected principal"),
                                ({"duplicate": True}, "receipt count was 2"),
+                               ({"missing_inbox": True}, "receipt count was 0"),
+                               ({"wrong_stock_actor": True}, "Unexpected principal from stock_sign_in"),
+                               ({"wrong_order": True}, "Rendered receipt or order details"),
                                ({"wrong_amount": True}, "Rendered receipt or order details"),
                                ({"missing_delivery": True}, "matching submitted delivery")]:
             with self.subTest(options=options), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 now = utc_now()
-                publish(root / "breach.ready.json", {"scope": scope(), "event_id": "synthetic-event",
-                        "effect_ref": "synthetic-effect", "opened_at": now.isoformat(),
-                        "deadline": (now + timedelta(seconds=10)).isoformat()})
+                self.ready(root, now, now + timedelta(seconds=10))
                 with self.assertRaisesRegex(ValueError, error):
                     observe(root, scope(), EXPECTED, 1, fixture_client([], **options))
                 self.assertFalse((root / "breach.observation.json").exists())
+
+    def test_rejects_disclosed_stock_continuity_counterexample(self):
+        counterexample = {"ordered": 2, "delivered": 0, "ledger": [], "reservations": [], "deliveries": [
+            {"name": "DN-B", "submitted": 1, "lines": [
+                {"against_sales_order": "SO-B", "so_detail": "LINE-B", "item_code": "WRONG-SKU", "qty": 0}
+            ]}
+        ]}
+        self.assert_rejected_stock(counterexample)
+
+    def assert_rejected_stock(self, snapshot):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            now = utc_now()
+            self.ready(root, now, now + timedelta(seconds=10))
+            with self.assertRaisesRegex(ValueError, "stock continuity"):
+                observe(root, scope(), EXPECTED, 1, fixture_client([], stock_override=snapshot))
+            self.assertFalse((root / "breach.observation.json").exists())
+
+    def test_rejects_individual_stock_inconsistencies_without_publication(self):
+        for path, invalid in (
+            (("sku",), "WRONG-SKU"), (("delivered",), 0),
+            (("deliveries", 0, "submitted"), 0),
+            (("deliveries", 0, "lines", 0, "so_detail"), "WRONG-LINE"),
+            (("deliveries", 0, "lines", 0, "item_code"), "WRONG-SKU"),
+            (("deliveries", 0, "lines", 0, "qty"), 0),
+            (("reservations",), []), (("reservations", 0, "delivered_qty"), 0),
+            (("ledger",), []), (("ledger", 0, "voucher_no"), "WRONG-OPENING"),
+            (("ledger", 0, "actual_qty"), 7), (("ledger", 1, "qty_after_transaction"), 6),
+            (("ledger", 1, "warehouse"), "Another warehouse"), (("ledger", 1, "is_cancelled"), 1),
+        ):
+            with self.subTest(path=path):
+                snapshot = stock_snapshot()
+                item = snapshot
+                for key in path[:-1]:
+                    item = item[key]
+                item[path[-1]] = invalid
+                self.assert_rejected_stock(snapshot)
 
     def test_rejects_changed_order_within_run_before_sign_in(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -117,18 +181,57 @@ class PhaseHarnessTests(unittest.TestCase):
             self.assertEqual(calls, [])
 
     def test_rejects_cross_run_and_closed_markers_before_sign_in(self):
-        for cross_run in (False, True):
-            with self.subTest(cross_run=cross_run), tempfile.TemporaryDirectory() as directory:
+        for state in ("expired", "other-run", "future"):
+            with self.subTest(state=state), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 now = utc_now()
-                bound_scope = dict(scope(), run_id="other-run") if cross_run else scope()
-                publish(root / "breach.ready.json", {"scope": bound_scope, "event_id": "synthetic-event",
-                        "effect_ref": "synthetic-effect", "opened_at": (now - timedelta(seconds=10)).isoformat(),
-                        "deadline": (now - timedelta(seconds=1)).isoformat()})
+                bound_scope = dict(scope(), run_id="other-run") if state == "other-run" else scope()
+                opened = now + timedelta(seconds=10 if state == "future" else -10)
+                self.ready(root, opened, opened + timedelta(seconds=9), phase_scope=bound_scope)
                 calls = []
                 with self.assertRaisesRegex(ValueError, "another run|already closed"):
                     observe(root, scope(), EXPECTED, 1, fixture_client(calls))
                 self.assertEqual(calls, [])
+
+    def test_rejects_every_acquisition_at_the_deadline(self):
+        for expired_read in range(1, 6):
+            with self.subTest(read=expired_read), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                started = utc_now()
+                clock = started
+                deadline = started + timedelta(seconds=10)
+                self.ready(root, started, deadline)
+                calls = []
+                client = fixture_client(calls)
+
+                def acquire(*args):
+                    nonlocal clock
+                    reading = client(*args)
+                    if len(calls) == expired_read:
+                        clock = deadline
+                    return dict(reading, acquired=clock.isoformat())
+
+                with patch("phase_observer.utc_now", side_effect=lambda: clock):
+                    with self.assertRaisesRegex(ValueError, "out-of-window"):
+                        observe(root, scope(), EXPECTED, 1, acquire)
+                self.assertEqual(len(calls), expired_read)
+                self.assertFalse((root / "breach.observation.json").exists())
+
+    def test_cross_run_prior_and_duplicate_publication_fail_closed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            now = utc_now()
+            self.ready(root, now, now + timedelta(seconds=10))
+            path = root / "breach.observation.json"
+            prior = observe(root, scope(), EXPECTED, 1, fixture_client([]))
+            with self.assertRaises(FileExistsError):
+                observe(root, scope(), EXPECTED, 1, fixture_client([]))
+            self.assertEqual(read_json(path), prior)
+            publish(root / "breach.closed.json", {"scope": scope(), "event_id": prior["event_id"], "outcome": "observed"})
+            calls = []
+            with self.assertRaisesRegex(ValueError, "not observed in this run"):
+                observe(root, dict(scope("correction"), run_id="another-run"), EXPECTED, 1, fixture_client(calls))
+            self.assertEqual(calls, [])
 
     def test_unobserved_cut_times_out_without_opening_following_phase(self):
         with tempfile.TemporaryDirectory() as directory:

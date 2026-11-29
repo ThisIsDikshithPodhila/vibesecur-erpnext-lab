@@ -187,7 +187,7 @@ class PublicRunnerTests(unittest.TestCase):
             def order(role, script, generation, flag):
                 calls.append((role, script.name, flag))
                 return [{"order": "SO-B", "quantity": 2, "sku": f"J-{generation}-BUYER2",
-                         "customer": "Juniper Buyer Two", "amount": 74, "currency": "USD"}]
+                         "customer": "Juniper Buyer Two", "amount": 74, "currency": "USD", "receipt": "STE-B"}]
 
             def ship(order, quantity, previous):
                 calls.append((order, quantity, previous))
@@ -203,6 +203,8 @@ class PublicRunnerTests(unittest.TestCase):
                                    "output": lambda result: result, "ship": ship, "call": call})
             fixture = json.loads((root / "phase" / "fixture.json").read_text())
             self.assertEqual(fixture["scope"]["run_id"], "localfixture")
+            self.assertEqual({field: fixture["expected"][field] for field in ("quantity", "opening_quantity", "receipt", "delivery")},
+                             {"quantity": 2, "opening_quantity": 6, "receipt": "STE-B", "delivery": "DN-B"})
             self.assertEqual(calls, [("owner", "open_orders.py", "--second-buyer"), ("SO-B", 2, 0),
                                      ("clerk", "notify", "DN-B")])
             notified = datetime.fromisoformat(fixture["notify_started"])

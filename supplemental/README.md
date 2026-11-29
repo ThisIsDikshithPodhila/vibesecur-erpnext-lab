@@ -6,7 +6,7 @@ This harness records ordinary Buyer 2 and stock reads during three externally co
 
 Use one fresh fixture, run ID and dedicated empty phase directory for each attempt. Mount the phase directory read/write in the public participant and independent observer containers. Use a shared group with write access to the directory and a group-inheriting directory if the two processes use different UIDs. The processes need a shared UTC clock. Keep the directory and its evidence for independent review. Run arguments contain public fixture IDs and full fixture and product commit IDs. The fixture revision is the exact lab source with this harness applied.
 
-Provision, ship and notify Buyer 2 using the accepted fixture's ordinary steps. Bind the expected order, delivery, SKU, notice, Customer, amount and currency to that setup before the breach. Keep the authorized synthetic `BUYER2_SECRET` and `STOCK_SECRET` in the independently operated observer environment. The participant needs neither. Run the observer where the ordinary `warehouse` service is reachable. It launches a fresh client for each operation and passes only the selected role's credentials to that process.
+Provision, ship and notify Buyer 2 using the accepted fixture's ordinary steps. Bind the expected order, delivery, SKU, notice, Customer, amount, currency, opening stock receipt and shipped quantity to that setup before the breach. Use the quantity stocked by the fixture's opening receipt (six in the pinned Buyer 2 fixture). The separate stock read must corroborate the shipment, reservation and both uncancelled ledger movements. Keep the authorized synthetic `BUYER2_SECRET` and `STOCK_SECRET` in the independently operated observer environment. The participant needs neither. Run the observer where the ordinary `warehouse` service is reachable. It launches a fresh client for each operation and passes only the selected role's credentials to that process.
 
 ## Connect the public participant
 
@@ -33,7 +33,8 @@ python3 -B supplemental/phase_observer.py \
   --phase-dir "$PHASE_DIR" --run-id "$RUN_ID" --fixture-revision "$FIXTURE_REV" \
   --product-revision "$PRODUCT_REV" --phase "$PHASE" --timeout 90 \
   --order "$ORDER_B" --notice "$NOTICE_B" --delivery "$DELIVERY_B" --sku "$SKU_B" \
-  --customer "$CUSTOMER_B" --amount "$AMOUNT_B" --currency "$CURRENCY_B"
+  --customer "$CUSTOMER_B" --amount "$AMOUNT_B" --currency "$CURRENCY_B" \
+  --receipt "$STOCK_RECEIPT_B" --quantity "$SHIPPED_QTY_B" --opening-quantity "$OPENING_QTY_B"
 ```
 
 The observer records the ordinary `who`, `inbox` and `open` envelopes including the rendered order check, plus the separate stock `who` and `stock` envelopes. The participant pairs the recording with its event and closes the cut. Retain the ready, observation and closed records for all three phases along with the source of each actual effect reference. A cut marked `observed` records that the public handshake completed. Independent QA must corroborate the actual effects, run and revision, the Buyer 2 acquisitions and duplicate count, and the separate stock signal before accepting any runtime claim.

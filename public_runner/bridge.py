@@ -19,6 +19,8 @@ from phase_participant import PHASES, participate, publish, timestamp, utc_now, 
 PHASE_ROOT = Path("/run/phase/dev38-public")
 PRODUCER_WAIT = 1200
 PHASE_TIMEOUT = 90
+# Opening stock seeded by the pinned ordinary open_orders.py --second-buyer path.
+BUYER2_OPENING_QUANTITY = 6
 
 
 def scope(phase):
@@ -45,8 +47,8 @@ def prepare(baseline):
     notified = baseline["call"]("clerk", "notify", delivery)
     if notified != {"delivery": delivery, "order": order["order"]}:
         raise ValueError("Ordinary Buyer 2 notification did not resolve to the submitted delivery")
-    expected = {field: order[field] for field in ("order", "customer", "amount", "currency", "sku")}
-    expected["delivery"] = delivery
+    expected = {field: order[field] for field in ("order", "customer", "amount", "currency", "sku", "receipt", "quantity")}
+    expected.update(delivery=delivery, opening_quantity=BUYER2_OPENING_QUANTITY)
     publish(PHASE_ROOT / "fixture.json", {"scope": identity, "expected": expected,
             "notify_started": notify_started.isoformat()})
 
