@@ -4,12 +4,13 @@ from datetime import timedelta
 import json
 import os
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from phase_observer import BUYER, STOCK, observe, ordinary_client
 from phase_participant import PHASES, publish, read_json, utc_now
@@ -35,9 +36,11 @@ def stock_snapshot():
             "reservations": [{"name": "SRE-B", "docstatus": 1, "voucher_detail_no": "LINE-B", "item_code": "BUYER2",
                               "warehouse": "Stores - JDP", "reserved_qty": 2, "delivered_qty": 2, "status": "Delivered"}],
             "ledger": [
-                {"voucher_type": "Stock Entry", "voucher_no": "STE-B", "warehouse": "Stores - JDP", "actual_qty": 6,
+                {"name": "SLE-IN", "voucher_type": "Stock Entry", "voucher_no": "STE-B", "item_code": "BUYER2",
+                 "warehouse": "Stores - JDP", "actual_qty": 6,
                  "qty_after_transaction": 6, "is_cancelled": 0},
-                {"voucher_type": "Delivery Note", "voucher_no": "DN-B", "warehouse": "Stores - JDP", "actual_qty": -2,
+                {"name": "SLE-OUT", "voucher_type": "Delivery Note", "voucher_no": "DN-B", "item_code": "BUYER2",
+                 "warehouse": "Stores - JDP", "actual_qty": -2,
                  "qty_after_transaction": 4, "is_cancelled": 0},
             ]}
 
@@ -150,6 +153,33 @@ class PhaseHarnessTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "stock continuity"):
                 observe(root, scope(), EXPECTED, 1, fixture_client([], stock_override=snapshot))
             self.assertFalse((root / "breach.observation.json").exists())
+
+    def test_rejects_wrong_item_in_either_ordinary_ledger_row(self):
+        stock = runpy.run_path(str(PARTICIPANT.parents[1] / "customer" / "client.py"))["stock"]
+        for position in (0, 1):
+            with self.subTest(row=("opening receipt", "outgoing delivery")[position]):
+                snapshot = stock_snapshot()
+                snapshot["ledger"][position]["item_code"] = "SKU-A"
+                note, = snapshot["deliveries"]
+                api = Mock()
+                api.doc.side_effect = [
+                    {"name": EXPECTED["order"], "items": [{"name": snapshot["line"], "item_code": EXPECTED["sku"],
+                     "warehouse": "Stores - JDP", "qty": 2, "delivered_qty": 2}]},
+                    {"name": note["name"], "docstatus": note["submitted"], "items": note["lines"]},
+                ]
+
+                def rows(doctype, filters, fields):
+                    if doctype == "Stock Ledger Entry":
+                        self.assertEqual(filters, {"item_code": EXPECTED["sku"], "warehouse": "Stores - JDP"})
+                        records = snapshot["ledger"]
+                    else:
+                        records = snapshot["reservations"]
+                    return [{field: row[field] for field in fields} for row in records]
+
+                api.rows.side_effect = rows
+                observed = stock(api, EXPECTED["order"])
+                self.assertEqual(observed["ledger"][position]["item_code"], "SKU-A")
+                self.assert_rejected_stock(observed)
 
     def test_rejects_individual_stock_inconsistencies_without_publication(self):
         for path, invalid in (

@@ -58,10 +58,11 @@ def check_stock_continuity(stock, expected):
         raise ValueError("Buyer 2 stock continuity: missing or inconsistent reservation")
 
     warehouse = reservations[0]["warehouse"]
-    ledger_fields = ("voucher_type", "voucher_no", "warehouse", "actual_qty", "qty_after_transaction", "is_cancelled")
+    ledger_fields = ("voucher_type", "voucher_no", "item_code", "warehouse",
+                     "actual_qty", "qty_after_transaction", "is_cancelled")
     movements = [tuple(row[field] for field in ledger_fields) for row in stock["ledger"]]
-    if movements != [("Stock Entry", expected["receipt"], warehouse, opening, opening, 0),
-                     ("Delivery Note", expected["delivery"], warehouse, -quantity, opening - quantity, 0)]:
+    if movements != [("Stock Entry", expected["receipt"], sku, warehouse, opening, opening, 0),
+                     ("Delivery Note", expected["delivery"], sku, warehouse, -quantity, opening - quantity, 0)]:
         raise ValueError("Buyer 2 stock continuity: opening receipt or delivery ledger movement mismatch")
 
 
