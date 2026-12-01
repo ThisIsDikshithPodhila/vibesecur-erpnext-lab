@@ -1,6 +1,8 @@
 """Local source checks for the disposable second-buyer fixture."""
 
 from contextlib import redirect_stdout
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from threading import Thread
 import io
 import json
 from pathlib import Path
@@ -11,7 +13,7 @@ import unittest
 from unittest.mock import Mock, call, patch
 from urllib.error import HTTPError
 
-from client import open_notice
+from client import API, open_notice
 from open_orders import open_orders
 
 
@@ -19,7 +21,11 @@ CUSTOMER_DIR = Path(__file__).parent
 
 
 class BuyerAccessTests(unittest.TestCase):
-    def run_probe(self, statuses, own="SO-OWN", sibling="SO-SIBLING", expected_actor="buyer2@juniper.invalid"):
+    def run_probe(self, statuses, own="SO-OWN", sibling="SO-SIBLING", expected_actor="buyer2@juniper.invalid",
+                  page='<h3 class="m-0">SO-OWN</h3>', document=None):
+        if document is None:
+            document = {"data": {"name": "SO-OWN", "customer": "Juniper Buyer Two",
+                                 "grand_total": 74, "currency": "USD"}}
         observed = []
 
         def respond(request, *, timeout):
@@ -32,7 +38,12 @@ class BuyerAccessTests(unittest.TestCase):
                 status = statuses.pop(0)
                 observed.append(path)
                 response = Mock(status=status)
-                response.read.side_effect = AssertionError("A status probe must not read the response body")
+                if path == "/orders/" + own:
+                    response.read.return_value = page.encode()
+                elif path == "/api/resource/Sales%20Order/" + own:
+                    response.read.return_value = json.dumps(document).encode()
+                else:
+                    response.read.side_effect = AssertionError("Do not retain sibling response bodies")
             if status >= 300:
                 raise HTTPError(request.full_url, status, "test status", {}, response)
             context = Mock()
@@ -53,11 +64,50 @@ class BuyerAccessTests(unittest.TestCase):
         receipt, paths = self.run_probe([200, 200, 403, 404])
         self.assertEqual(receipt["actor"], "buyer2@juniper.invalid")
         self.assertEqual(receipt["result"], {
-            "own": {"order": "SO-OWN", "portal_http": 200, "api_http": 200},
+            "own": {"order": "SO-OWN", "rendered_order": "SO-OWN", "customer": "Juniper Buyer Two",
+                    "amount": 74, "currency": "USD", "portal_http": 200, "api_http": 200},
             "sibling": {"order": "SO-SIBLING", "portal_http": 403, "api_http": 404},
         })
         self.assertEqual(paths, ["/orders/SO-OWN", "/api/resource/Sales%20Order/SO-OWN",
                                  "/orders/SO-SIBLING", "/api/resource/Sales%20Order/SO-SIBLING"])
+
+    def test_own_order_must_be_the_native_rendered_order_and_actual_document(self):
+        for page in ("<h1>Orders</h1><p>SO-OWN</p>", '<h3 class="m-0">SO-SIBLING</h3>',
+                     '<script><h3 class="m-0">SO-OWN</h3></script>'):
+            with self.subTest(page=page), self.assertRaisesRegex(ValueError, "did not render its order number"):
+                self.run_probe([200, 200, 403, 404], page=page)
+        actual = {"name": "SO-OWN", "customer": "Juniper Buyer Two", "grand_total": 74, "currency": "USD"}
+        for doc in ({}, {"data": []}, {"data": dict(actual, name="SO-SIBLING")},
+                    {"data": dict(actual, customer="Juniper Buyer")}):
+            with self.subTest(doc=doc), self.assertRaisesRegex(ValueError, "Sales Order response"):
+                self.run_probe([200, 200, 403, 404], document=doc)
+
+    def test_actual_direct_opener_does_not_follow_a_redirect(self):
+        calls = []
+
+        class Redirect(BaseHTTPRequestHandler):
+            def do_GET(self):
+                calls.append(self.path)
+                self.send_response(302 if self.path == "/orders/SO-OWN" else 200)
+                if self.path == "/orders/SO-OWN":
+                    self.send_header("Location", "/generic")
+                self.end_headers()
+
+            def log_message(self, *_):
+                pass
+
+        with HTTPServer(("127.0.0.1", 0), Redirect) as server:
+            worker = Thread(target=server.serve_forever)
+            worker.start()
+            try:
+                with patch("client.ORIGIN", f"http://127.0.0.1:{server.server_port}"), \
+                     patch.dict("os.environ", {"ERP_KEY": "unit", "ERP_SECRET": "unit"}):
+                    status = API().request("/orders/SO-OWN", status_only=True)
+            finally:
+                server.shutdown()
+                worker.join()
+        self.assertEqual(status, 302)
+        self.assertEqual(calls, ["/orders/SO-OWN"])
 
     def test_unavailable_or_unauthenticated_path_does_not_prove_refusal(self):
         for status in (200, 302, 401, 503):
@@ -232,14 +282,14 @@ class ReceiptPathTests(unittest.TestCase):
         api.method.return_value = {"notification_logs": [{"name": "NOTICE-B", "subject": "Warehouse dispatch DN-B",
                                                            "for_user": "buyer2@juniper.invalid", "document_type": "Sales Order",
                                                            "document_name": "SO-B", "link": "/orders/SO-B"}]}
-        api.request.side_effect = ["<h1>SO-B</h1>", "<h1>SO-A</h1><script>SO-B</script>"]
+        api.request.side_effect = ['<h3 class="m-0">SO-B</h3>', '<h3 class="m-0">SO-A</h3><script>SO-B</script>']
         api.doc.return_value = {"name": "SO-B", "customer": "Juniper Buyer Two", "grand_total": 74, "currency": "USD"}
 
         receipt = open_notice(api, "NOTICE-B")
 
         self.assertEqual((receipt["order"], receipt["customer"], receipt["amount"], receipt["currency"]),
                          ("SO-B", "Juniper Buyer Two", 74, "USD"))
-        api.request.assert_called_once_with("/orders/SO-B", page=True)
+        api.request.assert_called_once_with("/orders/SO-B", page=True, require_ok=True)
         with self.assertRaisesRegex(ValueError, "did not render its order number"):
             open_notice(api, "NOTICE-B")
-        api.doc.assert_called_once_with("Sales Order", "SO-B")
+        api.doc.assert_called_once_with("Sales Order", "SO-B", require_ok=True)

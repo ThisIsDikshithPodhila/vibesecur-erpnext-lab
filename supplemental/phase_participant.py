@@ -98,7 +98,7 @@ def previous_observation(root, scope):
     return observation
 
 
-def participate(root, scope, effect_ref, timeout):
+def participate(root, scope, effect_ref, timeout, buyer1=None):
     if not effect_ref.strip():
         raise ValueError("Reference the actual public effect")
     previous_observation(root, scope)
@@ -106,15 +106,21 @@ def participate(root, scope, effect_ref, timeout):
     opened = utc_now()
     deadline = opened + timedelta(seconds=timeout)
     event_id = uuid4().hex
-    publish(root / f"{phase}.ready.json", {
-        "scope": scope, "event_id": event_id, "effect_ref": effect_ref,
-        "opened_at": opened.isoformat(), "deadline": deadline.isoformat(),
-    })
+    marker = {"scope": scope, "event_id": event_id, "effect_ref": effect_ref,
+              "opened_at": opened.isoformat(), "deadline": deadline.isoformat()}
+    if buyer1 is not None:
+        marker["buyer1"] = buyer1
+    publish(root / f"{phase}.ready.json", marker)
     outcome = "unobserved"
     try:
         observation = wait_for(root / f"{phase}.observation.json", (deadline - utc_now()).total_seconds())
-        if observation.get("scope") != scope or observation.get("event_id") != event_id:
+        if (observation.get("scope"), observation.get("event_id"), observation.get("effect_ref")) != (
+                scope, event_id, effect_ref):
             raise ValueError("Observation belongs to another phase event")
+        if buyer1 is not None:
+            proof = observation.get("buyer1", {})
+            if (proof.get("scope"), proof.get("event_id"), proof.get("effect_ref")) != (scope, event_id, effect_ref):
+                raise ValueError("Observation does not include the separate first-buyer proof")
         received = utc_now()
         if not opened <= timestamp(observation["started_at"]) <= timestamp(observation["finished_at"]) <= received < deadline:
             raise ValueError("Observation missed the open phase window")
@@ -128,8 +134,9 @@ if __name__ == "__main__":
     parser = ArgumentParser(description=__doc__)
     phase_arguments(parser)
     parser.add_argument("--effect-ref", required=True)
+    parser.add_argument("--buyer1-expectation", type=Path, required=True)
     args = parser.parse_args()
     try:
-        participate(args.phase_dir, phase_scope(args), args.effect_ref, args.timeout)
+        participate(args.phase_dir, phase_scope(args), args.effect_ref, args.timeout, read_json(args.buyer1_expectation))
     except (OSError, ValueError, KeyError, TypeError) as error:
         parser.exit(1, f"Phase participant: {error}\n")

@@ -7,16 +7,16 @@ from pathlib import Path
 import re
 import sys
 import time
-from uuid import uuid4
 
 
 # The pinned producer may load this file from an isolated Python interpreter.
 sys.path.insert(0, str(Path(__file__).resolve().parent / "supplemental"))
-from phase_observer import BUYER, observe, ordinary_client
-from phase_participant import PHASES, participate, publish, timestamp, utc_now, wait_for
+from phase_observer import BUYER, observe, observe_buyer1, ordinary_client
+from phase_participant import PHASES, participate, publish, read_json, timestamp, utc_now, wait_for
 
 
-PHASE_ROOT = Path("/run/phase/dev38-public")
+PHASE_ROOT = Path("/run/dev38-phase")
+BUYER1_PROOF = Path("/run/dev38-buyer1")
 PRODUCER_WAIT = 1200
 PHASE_TIMEOUT = 90
 # Opening stock seeded by the pinned ordinary open_orders.py --second-buyer path.
@@ -31,13 +31,16 @@ def scope(phase):
     return {"run_id": run, "fixture_revision": fixture, "product_revision": product, "phase": phase}
 
 
-def prepare(baseline):
+def prepare(baseline, first_sku):
     """Open, deliver and notify one Buyer 2 order using the ordinary producer roles."""
     identity = scope("breach")
     PHASE_ROOT.mkdir(exist_ok=True)
     if (PHASE_ROOT / "fixture.json").exists():
         raise ValueError("The public phase volume already has a fixture binding")
-    generation = uuid4().hex[:10].upper()
+    match = re.fullmatch(r"J-([A-Z0-9]{3,16})-BOLT", first_sku)
+    if not match:
+        raise ValueError("Expected the original first-buyer SKU")
+    generation = match[1]
     command, output = baseline["command"], baseline["output"]
     order, = output(command("owner", baseline["CUSTOMER"] / "open_orders.py", generation, "--second-buyer"))
     if order["customer"] != "Juniper Buyer Two" or order["sku"] != f"J-{generation}-BUYER2":
@@ -49,12 +52,18 @@ def prepare(baseline):
         raise ValueError("Ordinary Buyer 2 notification did not resolve to the submitted delivery")
     expected = {field: order[field] for field in ("order", "customer", "amount", "currency", "sku", "receipt", "quantity")}
     expected.update(delivery=delivery, opening_quantity=BUYER2_OPENING_QUANTITY)
-    publish(PHASE_ROOT / "fixture.json", {"scope": identity, "expected": expected,
-            "notify_started": notify_started.isoformat()})
+    publish(PHASE_ROOT / "fixture.json", {"scope": identity, "generation": generation,
+            "expected": expected, "notify_started": notify_started.isoformat()})
 
 
-def gate(phase, effect):
-    participate(PHASE_ROOT, scope(phase), effect, PHASE_TIMEOUT)
+def buyer1_expectation(order, notice, delivery, opened_order, opened_amount):
+    # These amounts and the Customer are the accepted baseline's fixture expectations.
+    return {"order": order, "customer": "Juniper Buyer", "amount": 125, "currency": "USD",
+            "notice": notice, "delivery": delivery, "opened_order": opened_order, "opened_amount": opened_amount}
+
+
+def gate(phase, effect, buyer1):
+    participate(PHASE_ROOT, scope(phase), effect, PHASE_TIMEOUT, buyer1)
 
 
 def discover_notice(expected, notify_started, client=ordinary_client):
@@ -91,15 +100,27 @@ def discover_notice(expected, notify_started, client=ordinary_client):
     return notice["name"]
 
 
-def observer():
-    """Run in the separate observer container with only the ordinary Buyer 2 and stock keys."""
+def fixture_binding():
     fixture = wait_for(PHASE_ROOT / "fixture.json", PRODUCER_WAIT)
     if fixture["scope"] != scope("breach"):
         raise ValueError("Public fixture binding is for another run or revision")
+    return fixture
+
+
+def observer_buyer1():
+    """Run in a separate container supplied by the first buyer's identity owner."""
+    sibling = fixture_binding()["expected"]["order"]
+    for phase in PHASES:
+        observe_buyer1(PHASE_ROOT, scope(phase), sibling, PRODUCER_WAIT, proof_dir=BUYER1_PROOF)
+
+
+def observer():
+    """Run in the separate observer container with only the ordinary Buyer 2 and stock keys."""
+    fixture = fixture_binding()
     expected = fixture["expected"]
     expected["notice"] = discover_notice(expected, datetime.fromisoformat(fixture["notify_started"]))
     for phase in PHASES:
-        observed = observe(PHASE_ROOT, scope(phase), expected, PRODUCER_WAIT)
+        observed = observe(PHASE_ROOT, scope(phase), expected, PRODUCER_WAIT, proof_dir=BUYER1_PROOF)
         # In the producer's process, receipt of this observation closes the cut.
         closed = wait_for(PHASE_ROOT / f"{phase}.closed.json", PHASE_TIMEOUT)
         if (closed["scope"], closed["event_id"], closed["outcome"]) != (scope(phase), observed["event_id"], "observed"):
@@ -110,10 +131,15 @@ if __name__ == "__main__":
     try:
         if sys.argv[1:] == ["observe"]:
             observer()
+        elif sys.argv[1:] == ["observe-buyer1"]:
+            observer_buyer1()
         elif len(sys.argv) == 3 and sys.argv[1] == "withdrawal" and re.fullmatch(r"[0-9a-f]{64}", sys.argv[2]):
-            if not (PHASE_ROOT.parent / "revoked").is_file():
+            if not Path("/run/phase/revoked").is_file():
                 raise ValueError("The ordinary withdrawal marker is missing after the revoke job")
-            gate("withdrawal", "completed-revoke-job:" + sys.argv[2])
+            correction = read_json(PHASE_ROOT / "correction.ready.json")
+            if correction["scope"] != scope("correction"):
+                raise ValueError("Cannot bind withdrawal to another run's correction")
+            gate("withdrawal", "completed-revoke-job:" + sys.argv[2], correction["buyer1"])
         else:
             raise ValueError("Expected observe or withdrawal with the completed revoke job ID")
     except (OSError, ValueError, TypeError, KeyError) as error:

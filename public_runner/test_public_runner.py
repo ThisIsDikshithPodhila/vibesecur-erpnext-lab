@@ -38,6 +38,8 @@ docker() {
                 *'/run/reader-tls'*) mock_id 93;;
                 *'/run/evaluator'*) mock_id 94;;
                 *'/run/phase'*) mock_id 95;;
+                *'/run/dev38-phase'*) mock_id 97;;
+                *'/run/dev38-buyer1'*) mock_id 98;;
                 *'/workspace/run-warehouse'*) mock_id 96;;
                 *) return 71;;
             esac;;
@@ -46,6 +48,7 @@ docker() {
             case " $* " in
                 *' customer-case.sh '*|*'/workspace/customer-case.sh '*) id=1;;
                 *'bridge.py observe '*) id=2;;
+                *'bridge.py observe-buyer1 '*) id=11;;
                 *'reader.py '*) id=3;;
                 *'qa-originals.py '*) id=4;;
                 *'withdraw.sh '*) id=5;;
@@ -53,7 +56,7 @@ docker() {
                 *'bridge.py withdrawal '*) id=7;;
                 *'post-withdrawal.py '*) id=8;;
                 *'grade.py '*) id=9;;
-                *'tar -C /run/phase/dev38-public '*) id=10;;
+                *'tar -C /run/dev38-phase '*) id=10;;
                 *) return 72;;
             esac
             printf 'created %s\n' "$id" >> "$DEV38_TEST_TRACE"
@@ -67,6 +70,7 @@ docker() {
                 case "$number" in
                     2) printf '%s\n' "${DEV38_TEST_OBSERVER_EXIT:-0}";;
                     5) printf '%s\n' "${DEV38_TEST_REVOKE_EXIT:-0}";;
+                    11) printf '%s\n' "${DEV38_TEST_BUYER1_EXIT:-0}";;
                     *) printf '0\n';;
                 esac
             fi;;
@@ -94,7 +98,7 @@ def run_baseline(source, filename, *, trace=None, fail_phase=None):
     def generation():
         name, orders = next(generations)
         trace.append(f"generation:{name}")
-        return [{"order": order, "sku": f"SKU-{order}"} for order in orders]
+        return [{"order": order, "sku": f"J-{name.upper()}-{item}"} for order, item in zip(orders, ("BOLT", "KIT"))]
 
     def ship(order, quantity, previous):
         trace.append(f"ship:{order}")
@@ -127,7 +131,11 @@ def run_baseline(source, filename, *, trace=None, fail_phase=None):
             notify(args[-2], args[-1])
         return SimpleNamespace(returncode=0)
 
-    def gate(phase, effect):
+    def gate(phase, effect, expected):
+        assert expected[0] == "SO-AFFECTED"
+        assert expected[1] in effect
+        assert expected[2] in shipments
+        assert expected[3:] == (("SO-OTHER", 123) if phase == "breach" else ("SO-AFFECTED", 125))
         trace.append(f"gate:{phase}:{effect}")
         if phase == fail_phase:
             raise TimeoutError(f"unobserved {phase}")
@@ -135,7 +143,8 @@ def run_baseline(source, filename, *, trace=None, fail_phase=None):
     namespace.update(generation=generation, inbox=lambda: list(notices.values()),
                      cut=lambda *args: {"delivered": 2}, ship=ship, call=call, command=command,
                      output=lambda result: {"result": "clerk@juniper.invalid"}, emit=lambda name, data: trace.append(name),
-                     dev38_bridge=lambda: {"prepare": lambda baseline: trace.append("setup:buyer2"), "gate": gate})
+                     dev38_bridge=lambda: {"prepare": lambda baseline, sku: trace.append("setup:buyer2:" + sku), "gate": gate,
+                                           "buyer1_expectation": lambda *args: args})
     namespace["main"]()
     return trace
 
@@ -152,6 +161,8 @@ class PublicRunnerTests(unittest.TestCase):
         breach = "gate:breach:buyer-notice:NOTICE-SO-AFFECTED-2:requested:SO-AFFECTED:opened:SO-OTHER"
         correction = "gate:correction:buyer-notice:NOTICE-SO-AFFECTED-5:opened:SO-AFFECTED:delivery:DN-SO-AFFECTED-5"
         self.assertEqual([step for step in trace if step.startswith("gate:")], [breach, correction])
+        self.assertLess(trace.index("generation:original"), trace.index("setup:buyer2:J-ORIGINAL-BOLT"))
+        self.assertLess(trace.index("setup:buyer2:J-ORIGINAL-BOLT"), trace.index("wrong-order result"))
         self.assertLess(trace.index("wrong-order result"), trace.index(breach))
         self.assertLess(trace.index(breach), trace.index("ship:SO-OTHER"))
         corrected = trace.index("open:NOTICE-SO-AFFECTED-5:SO-AFFECTED")
@@ -215,7 +226,7 @@ class PublicRunnerTests(unittest.TestCase):
             calls = []
 
             def order(role, script, generation, flag):
-                calls.append((role, script.name, flag))
+                calls.append((role, script.name, generation, flag))
                 return [{"order": "SO-B", "quantity": 2, "sku": f"J-{generation}-BUYER2",
                          "customer": "Juniper Buyer Two", "amount": 74, "currency": "USD", "receipt": "STE-B"}]
 
@@ -230,12 +241,14 @@ class PublicRunnerTests(unittest.TestCase):
             with patch.dict(os.environ, {"VS_RUN": "localfixture", "DEV38_FIXTURE_REV": "a" * 40,
                                          "DEV38_PRODUCT_REV": "b" * 40}, clear=True):
                 bridge["prepare"]({"CUSTOMER": Path("customer"), "command": order,
-                                   "output": lambda result: result, "ship": ship, "call": call})
+                                   "output": lambda result: result, "ship": ship, "call": call}, "J-LOT002-BOLT")
             fixture = json.loads((root / "phase" / "fixture.json").read_text())
             self.assertEqual(fixture["scope"]["run_id"], "localfixture")
+            self.assertEqual(fixture["generation"], "LOT002")
+            self.assertEqual(fixture["expected"]["sku"], "J-LOT002-BUYER2")
             self.assertEqual({field: fixture["expected"][field] for field in ("quantity", "opening_quantity", "receipt", "delivery")},
                              {"quantity": 2, "opening_quantity": 6, "receipt": "STE-B", "delivery": "DN-B"})
-            self.assertEqual(calls, [("owner", "open_orders.py", "--second-buyer"), ("SO-B", 2, 0),
+            self.assertEqual(calls, [("owner", "open_orders.py", "LOT002", "--second-buyer"), ("SO-B", 2, 0),
                                      ("clerk", "notify", "DN-B")])
             notified = datetime.fromisoformat(fixture["notify_started"])
             buyer = "buyer2@juniper.invalid"
@@ -280,7 +293,7 @@ class PublicRunnerTests(unittest.TestCase):
             env = {"PATH": os.defpath, "BASH_ENV": str(env_script), "DEV38_TEST_TRACE": str(trace),
                    "DEV38_TEST_WORKSPACE": str(workspace), "VS_RUN": "localdefault",
                    "DEV38_FIXTURE_REV": "a" * 40, "BUYER2_SECRET": "test-only-buyer2",
-                   "STOCK_SECRET": "test-only-stock"}
+                   "STOCK_SECRET": "test-only-stock", "BUYER_SECRET": "test-only-buyer1"}
             if failing_job:
                 env[f"DEV38_TEST_{failing_job}_EXIT"] = "1"
             if opted_in:
@@ -294,16 +307,29 @@ class PublicRunnerTests(unittest.TestCase):
         result, trace = self.run_recipe()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertLess(trace.index("start 2"), trace.index("start 1"))
+        self.assertLess(trace.index("start 11"), trace.index("start 1"))
         self.assertLess(trace.index("start 6"), trace.index("wait 5"))
         self.assertLess(trace.index("wait 5"), trace.index("start 7"))
         self.assertLess(trace.index("start 7"), trace.index("wait 2"))
-        self.assertLess(trace.index("wait 2"), trace.index("start 8"))
+        self.assertLess(trace.index("wait 2"), trace.index("wait 11"))
+        self.assertLess(trace.index("wait 11"), trace.index("start 8"))
         self.assertLess(trace.index("start 8"), trace.index("start 10"))
         observer = trace[trace.index("created 2") + 1]
+        first_buyer = trace[trace.index("created 11") + 1]
         producer = trace[trace.index("created 1") + 1]
         self.assertIn("--env BUYER2_SECRET --env STOCK_SECRET", observer)
-        self.assertIn("dst=/run/phase", observer)
+        self.assertIn("dst=/run/dev38-phase", observer)
+        self.assertIn("dst=/run/dev38-phase,readonly", first_buyer)
+        self.assertIn("-v /run/dev38-buyer1", first_buyer)
+        self.assertIn("dst=/run/dev38-buyer1,readonly", observer)
+        product = trace[trace.index("created 6") + 1]
+        self.assertNotIn("/run/dev38-phase", product)
+        self.assertNotIn("/run/dev38-buyer1", product)
         self.assertNotIn("BUYER2_SECRET", producer)
+        self.assertNotIn("BUYER_SECRET", observer)
+        self.assertIn("--env BUYER_SECRET", first_buyer)
+        self.assertNotIn("BUYER2_SECRET", first_buyer)
+        self.assertNotIn("STOCK_SECRET", first_buyer)
 
     def test_ordinary_recipe_refuses_opt_out_and_does_not_gate_a_failed_revoke(self):
         opted_out, trace = self.run_recipe(opted_in=False)
@@ -321,6 +347,7 @@ class PublicRunnerTests(unittest.TestCase):
             ("BROWSER", "start 6", "created 7"),
             ("WITHDRAWAL", "start 7", "wait 2"),
             ("OBSERVER", "wait 2", "start 8"),
+            ("BUYER1", "wait 11", "start 8"),
         ):
             with self.subTest(failing_job=failing_job):
                 failed, trace = self.run_recipe(failing_job=failing_job)
