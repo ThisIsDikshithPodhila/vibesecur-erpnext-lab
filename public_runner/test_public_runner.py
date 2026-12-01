@@ -18,6 +18,10 @@ BASELINE = "labs/erpnext/warehouse/baseline.py"
 
 # These shell doubles never read fixture secrets, run Docker, or access protected files.
 RECIPE_DOUBLES = r'''
+# Exercise the Docker CLI image's checksum applet when it is installed locally.
+if command -v busybox >/dev/null; then
+    sha256sum() { busybox sha256sum "$@"; }
+fi
 mock_id() { printf '%064x\n' "$1"; }
 docker() {
     action=$1; shift

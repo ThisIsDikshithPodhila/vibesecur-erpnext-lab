@@ -59,7 +59,7 @@ def overlay_recipe(source, product):
 case "$DEV38_FIXTURE_REV" in *[!a-f0-9]*) exit 2;; esac
 export VS_RUN DEV38_FIXTURE_REV
 export DEV38_PRODUCT_REV='@PRODUCT@'
-sha256sum --check dev38-public-overlay/runtime.sha256
+sha256sum -c dev38-public-overlay/runtime.sha256
 evidence="$PWD/dev38-public-evidence-$VS_RUN"
 mkdir "$evidence"
 observer=''
