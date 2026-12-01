@@ -45,6 +45,7 @@ docker() {
                 *'/run/dev38-phase'*) mock_id 97;;
                 *'/run/dev38-buyer1'*) mock_id 98;;
                 *'/workspace/run-warehouse'*) mock_id 96;;
+                *'"/workspace"'*) mock_id 99;;
                 *) return 71;;
             esac;;
         network) printf 'bridge\n';;
@@ -61,10 +62,18 @@ docker() {
                 *'post-withdrawal.py '*) id=8;;
                 *'grade.py '*) id=9;;
                 *'tar -C /run/dev38-phase '*) id=10;;
+                *' /bin/true '*) id=12;;
                 *) return 72;;
             esac
             printf 'created %s\n' "$id" >> "$DEV38_TEST_TRACE"
             printf '%s\n' "$*" >> "$DEV38_TEST_TRACE"
+            case " $* " in
+                *' --read-only '*)
+                    case " $* " in
+                        *' -v /workspace '*) :;;
+                        *) touch "$DEV38_TEST_WORKSPACE/readonly-$id";;
+                    esac;;
+            esac
             mock_id "$id";;
         start|wait)
             if [ "$1" = -a ]; then shift; fi
@@ -79,13 +88,27 @@ docker() {
                 esac
             fi;;
         cp)
-            if [ "$1" = - ]; then cat >/dev/null
+            if [ "$1" = - ]; then
+                target=${2%%:*}
+                number=$((16#$target))
+                if [ "${2#*:}" = /workspace ] && [ -f "$DEV38_TEST_WORKSPACE/readonly-$number" ]; then
+                    echo 'container rootfs is marked read-only' >&2
+                    return 1
+                fi
+                if [ "$number" = 12 ]; then
+                    command tar -tf - | sed 's/^/kit file /' >> "$DEV38_TEST_TRACE"
+                else cat >/dev/null; fi
             elif [ "$2" = - ]; then printf 'mock archive'; fi;;
         logs|rm) :;;
         *) return 73;;
     esac
 }
-tar() { printf 'mock archive'; }
+tar() {
+    case "${3:-}" in
+        dev38-public-overlay*) command tar "$@";;
+        *) printf 'mock archive';;
+    esac
+}
 '''
 
 
@@ -306,6 +329,27 @@ class PublicRunnerTests(unittest.TestCase):
             result = subprocess.run(["/bin/bash", "-s"], input=source, capture_output=True,
                                     env=env, text=True, timeout=10)
             return result, trace.read_text().splitlines() if trace.exists() else []
+
+    def test_read_only_participants_receive_only_the_disclosed_runtime(self):
+        result, trace = self.run_recipe()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertCountEqual([line.removeprefix("kit file ") for line in trace if line.startswith("kit file ")], [
+            "dev38-public-overlay/bridge.py", "dev38-public-overlay/customer/client.py",
+            "dev38-public-overlay/supplemental/phase_observer.py",
+            "dev38-public-overlay/supplemental/phase_participant.py",
+        ])
+        seed = trace[trace.index("created 12") + 1]
+        self.assertIn("--network none", seed)
+        self.assertNotIn("--env", seed)
+        self.assertNotIn("start 12", trace)
+        kit = f"type=volume,src={99:064x},dst=/workspace,readonly"
+        for number in (11, 2, 7):
+            options = trace[trace.index(f"created {number}") + 1]
+            self.assertIn("--read-only", options)
+            self.assertIn("--cap-drop ALL", options)
+            self.assertIn(kit, options)
+        producer = trace[trace.index("created 1") + 1]
+        self.assertNotIn(f"{99:064x}", producer)
 
     def test_ordinary_recipe_starts_observer_before_case_and_gates_after_revoke(self):
         result, trace = self.run_recipe()

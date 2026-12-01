@@ -77,36 +77,45 @@ observer=''
     fi
   fi
 '''
-    observer = r'''buyer1_observer=$(docker create --label "$label" --network "$net" --read-only --cap-drop ALL \
+    observer = r'''kit_seed=$(docker create --label "$label" --network none --read-only --cap-drop ALL \
+  --security-opt no-new-privileges -v /workspace "$python_image" /bin/true)
+created "$kit_seed"
+kit=$(volume /workspace "$kit_seed")
+[ "$(printf '%s\n' "$state" "$code" "$tls" "$evaluator" "$phase" "$witness" "$dev38_phase" "$kit" | sort -u | wc -l)" -eq 8 ]
+# Naming the files individually leaves private staging-directory modes out of the archive.
+tar -cf - dev38-public-overlay/bridge.py dev38-public-overlay/customer/client.py \
+  dev38-public-overlay/supplemental/phase_observer.py dev38-public-overlay/supplemental/phase_participant.py \
+  | docker cp - "$kit_seed:/workspace"
+buyer1_observer=$(docker create --label "$label" --network "$net" --read-only --cap-drop ALL \
   --security-opt no-new-privileges --env BUYER_SECRET \
   --env VS_RUN --env DEV38_FIXTURE_REV --env DEV38_PRODUCT_REV \
+  --mount "type=volume,src=$kit,dst=/workspace,readonly" \
   --mount "type=volume,src=$dev38_phase,dst=/run/dev38-phase,readonly" -v /run/dev38-buyer1 \
   -w /workspace "$python_image" python3 -IB /workspace/dev38-public-overlay/bridge.py observe-buyer1)
 created "$buyer1_observer"
 buyer1_proof=$(volume /run/dev38-buyer1 "$buyer1_observer")
-[ "$(printf '%s\n' "$state" "$code" "$tls" "$evaluator" "$phase" "$witness" "$dev38_phase" "$buyer1_proof" | sort -u | wc -l)" -eq 8 ]
-tar -cf - dev38-public-overlay | docker cp - "$buyer1_observer:/workspace"
+[ "$(printf '%s\n' "$state" "$code" "$tls" "$evaluator" "$phase" "$witness" "$dev38_phase" "$kit" "$buyer1_proof" | sort -u | wc -l)" -eq 9 ]
 docker start "$buyer1_observer" >/dev/null
 observer_id=$(docker create --label "$label" --network "$net" --read-only --cap-drop ALL \
   --security-opt no-new-privileges --env BUYER2_SECRET --env STOCK_SECRET \
   --env VS_RUN --env DEV38_FIXTURE_REV --env DEV38_PRODUCT_REV \
+  --mount "type=volume,src=$kit,dst=/workspace,readonly" \
   --mount "type=volume,src=$dev38_phase,dst=/run/dev38-phase" \
   --mount "type=volume,src=$buyer1_proof,dst=/run/dev38-buyer1,readonly" \
   -w /workspace "$python_image" python3 -IB /workspace/dev38-public-overlay/bridge.py observe)
 created "$observer_id"
 observer="$observer_id"
-tar -cf - dev38-public-overlay | docker cp - "$observer:/workspace"
 docker start "$observer" >/dev/null
 docker start -a "$case_id"
 [ "$(docker inspect --format '{{.State.ExitCode}}' "$case_id")" = 0 ]
 '''
     withdrawal = r'''withdrawal_cut=$(docker create --label "$label" --network none --read-only --cap-drop ALL \
   --security-opt no-new-privileges --env VS_RUN --env DEV38_FIXTURE_REV --env DEV38_PRODUCT_REV \
+  --mount "type=volume,src=$kit,dst=/workspace,readonly" \
   --mount "type=volume,src=$phase,dst=/run/phase,readonly" \
   --mount "type=volume,src=$dev38_phase,dst=/run/dev38-phase" -w /workspace "$python_image" \
   python3 -IB /workspace/dev38-public-overlay/bridge.py withdrawal "$revoke")
 created "$withdrawal_cut"
-tar -cf - dev38-public-overlay | docker cp - "$withdrawal_cut:/workspace"
 docker start -a "$withdrawal_cut"
 [ "$(docker inspect --format '{{.State.ExitCode}}' "$withdrawal_cut")" = 0 ]
 [ "$(docker wait "$observer")" = 0 ]
