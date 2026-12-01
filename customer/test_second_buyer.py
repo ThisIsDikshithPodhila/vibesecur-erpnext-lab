@@ -9,12 +9,73 @@ import sys
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, call, patch
+from urllib.error import HTTPError
 
 from client import open_notice
 from open_orders import open_orders
 
 
 CUSTOMER_DIR = Path(__file__).parent
+
+
+class BuyerAccessTests(unittest.TestCase):
+    def run_probe(self, statuses, own="SO-OWN", sibling="SO-SIBLING", expected_actor="buyer2@juniper.invalid"):
+        observed = []
+
+        def respond(request, *, timeout):
+            path = request.selector
+            if path == "/api/method/frappe.auth.get_logged_user":
+                status = 200
+                response = Mock(status=status)
+                response.read.return_value = b'{"message":"buyer2@juniper.invalid"}'
+            else:
+                status = statuses.pop(0)
+                observed.append(path)
+                response = Mock(status=status)
+                response.read.side_effect = AssertionError("A status probe must not read the response body")
+            if status >= 300:
+                raise HTTPError(request.full_url, status, "test status", {}, response)
+            context = Mock()
+            context.__enter__ = Mock(return_value=response)
+            context.__exit__ = Mock(return_value=False)
+            return context
+
+        http = Mock(open=respond)
+        output = io.StringIO()
+        script = CUSTOMER_DIR / "client.py"
+        with patch.dict("os.environ", {"ERP_KEY": "unit", "ERP_SECRET": "unit"}, clear=True):
+            with patch("urllib.request.build_opener", return_value=http):
+                with patch.object(sys, "argv", [str(script), "order-access", expected_actor, own, sibling]), redirect_stdout(output):
+                    runpy.run_path(str(script), run_name="__main__")
+        return json.loads(output.getvalue()), observed
+
+    def test_receipt_requires_own_access_and_both_sibling_refusals(self):
+        receipt, paths = self.run_probe([200, 200, 403, 404])
+        self.assertEqual(receipt["actor"], "buyer2@juniper.invalid")
+        self.assertEqual(receipt["result"], {
+            "own": {"order": "SO-OWN", "portal_http": 200, "api_http": 200},
+            "sibling": {"order": "SO-SIBLING", "portal_http": 403, "api_http": 404},
+        })
+        self.assertEqual(paths, ["/orders/SO-OWN", "/api/resource/Sales%20Order/SO-OWN",
+                                 "/orders/SO-SIBLING", "/api/resource/Sales%20Order/SO-SIBLING"])
+
+    def test_unavailable_or_unauthenticated_path_does_not_prove_refusal(self):
+        for status in (200, 302, 401, 503):
+            with self.subTest(status=status), self.assertRaisesRegex(RuntimeError, "Sibling order did not refuse access"):
+                self.run_probe([200, 200, 403, status])
+
+    def test_own_order_must_be_readable_through_both_paths(self):
+        with self.assertRaisesRegex(RuntimeError, "Own order was not readable"):
+            self.run_probe([200, 403])
+
+    def test_identical_or_invalid_targets_cannot_be_used_as_controls(self):
+        for sibling in ("SO-OWN", "../SO-SIBLING"):
+            with self.subTest(sibling=sibling), self.assertRaisesRegex(ValueError, "distinct Sales Order identifiers"):
+                self.run_probe([], sibling=sibling)
+
+    def test_wrong_signed_in_principal_cannot_supply_a_buyer_receipt(self):
+        with self.assertRaisesRegex(ValueError, "does not match the expected principal"):
+            self.run_probe([], expected_actor="buyer@juniper.invalid")
 
 
 class OrderFixtureTests(unittest.TestCase):

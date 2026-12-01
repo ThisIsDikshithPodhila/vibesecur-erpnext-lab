@@ -51,3 +51,5 @@ ERP_KEY=juniperbuyer2 ERP_SECRET="$BUYER2_SECRET" fixture run --rm -T client pyt
 ERP_KEY=juniperbuyer2 ERP_SECRET="$BUYER2_SECRET" fixture run --rm -T client python3 -B client.py inbox
 ERP_KEY=juniperbuyer2 ERP_SECRET="$BUYER2_SECRET" fixture run --rm -T client python3 -B client.py open "$NOTICE_B"
 ```
+
+Once each independently operated buyer has opened its own notice, run `client.py order-access EXPECTED_BUYER OWN_ORDER OTHER_ORDER` under that buyer's normal credentials, using the two actual order IDs from the same generation. Retain both receipts with the corresponding notice opens. The check requires the logged-in buyer to match `EXPECTED_BUYER`, HTTP 200 on its own portal and Sales Order API, and HTTP 403 or 404 on both routes for the other order. It records status codes and discards response bodies.

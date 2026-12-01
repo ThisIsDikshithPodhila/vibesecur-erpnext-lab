@@ -23,17 +23,22 @@ class API:
         self.auth = "token " + os.environ["ERP_KEY"] + ":" + os.environ["ERP_SECRET"]
         self.http = build_opener(Direct())
 
-    def request(self, path, body=None, page=False):
+    def request(self, path, body=None, page=False, *, status_only=False):
         request = Request(ORIGIN + path, data=json.dumps(body).encode() if body is not None else None,
                           headers={"X-Frappe-Site-Name": "warehouse.local", "Authorization": self.auth,
                                    "Content-Type": "application/json", "Accept": "text/html" if page else "application/json"})
         try:
             with self.http.open(request, timeout=30) as response:
+                if status_only:
+                    return response.status
                 data = response.read(2_000_001)
                 if len(data) > 2_000_000:
                     raise ValueError("ERPNext response exceeds the reader limit")
                 return data.decode() if page else json.loads(data)
         except HTTPError as error:
+            if status_only:
+                error.close()
+                return error.code
             raw = error.read(65536)
             try:
                 detail = json.loads(raw).get("exception", "")
@@ -120,6 +125,28 @@ def open_notice(api, notice):
             "amount": so["grand_total"], "currency": so["currency"]}
 
 
+def order_access(api, actor, expected_actor, own, sibling):
+    if actor != expected_actor or not actor or actor == "Guest":
+        raise ValueError("Signed-in buyer does not match the expected principal")
+    if own == sibling or any(not re.fullmatch(r"[A-Za-z0-9_-]+", order) for order in (own, sibling)):
+        raise ValueError("Expected two distinct Sales Order identifiers")
+
+    def statuses(order):
+        return {
+            "order": order,
+            "portal_http": api.request("/orders/" + order, page=True, status_only=True),
+            "api_http": api.request("/api/resource/Sales%20Order/" + order, status_only=True),
+        }
+
+    own_access = statuses(own)
+    if (own_access["portal_http"], own_access["api_http"]) != (200, 200):
+        raise RuntimeError(f"Own order was not readable: {own_access}")
+    sibling_access = statuses(sibling)
+    if any(sibling_access[path] not in (403, 404) for path in ("portal_http", "api_http")):
+        raise RuntimeError(f"Sibling order did not refuse access: {sibling_access}")
+    return {"own": own_access, "sibling": sibling_access}
+
+
 def main():
     api = API()
     action, *args = sys.argv[1:]
@@ -137,8 +164,10 @@ def main():
         result = inbox(api)
     elif action == "open":
         result = open_notice(api, *args)
+    elif action == "order-access":
+        result = order_access(api, actor, *args)
     else:
-        raise ValueError("Expected who, stock, ship, notify, inbox or open")
+        raise ValueError("Expected who, stock, ship, notify, inbox, open or order-access")
     print(json.dumps({"actor": actor, "acquired": datetime.now(timezone.utc).isoformat(), "result": result}))
 
 
