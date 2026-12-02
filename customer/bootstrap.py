@@ -4,6 +4,7 @@ import os
 
 import frappe
 from erpnext.setup.setup_wizard.setup_wizard import setup_complete
+from frappe.core.doctype.custom_docperm.custom_docperm import update_custom_docperm
 from frappe.permissions import add_permission, update_permission_property
 
 COMPANY = "Juniper Distribution"
@@ -64,7 +65,11 @@ def main():
     if writer_secret:
         role = "Juniper Item Creator"
         frappe.get_doc({"doctype": "Role", "role_name": role, "desk_access": 1}).insert()
-        add_permission("Item", role, 0, "create")
+        permission = add_permission("Item", role, 0, "create")
+        # Custom DocPerm defaults read and export on. Set every checkbox in this row explicitly.
+        flags = {field.fieldname: int(field.fieldname == "create")
+                 for field in frappe.get_meta("Custom DocPerm").fields if field.fieldtype == "Check"}
+        update_custom_docperm(permission, flags)
         roles["casewriter"] = ["Stock User", "Sales User", role]
     for name, email in users.items():
         is_buyer = name in customers

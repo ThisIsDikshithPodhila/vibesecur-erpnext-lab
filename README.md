@@ -71,3 +71,10 @@ the corresponding reader through their existing channels. Each reader signs in
 with its own credential. The writer can post inventory and orders on this site.
 Use a fresh isolated site for each case. The owner path remains available for the
 pinned public workflow, including its separate grant snapshot and known notice.
+
+On that disposable fixture, the site operator can verify the stored Custom
+DocPerm row and its user assignment from a separate database session:
+
+```sh
+fixture exec -T warehouse bash -c 'cd /home/frappe/frappe-bench/sites && ../env/bin/python -B -' < qualification/check_case_writer_grant.py
+```

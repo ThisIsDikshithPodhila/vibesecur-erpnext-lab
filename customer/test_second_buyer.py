@@ -211,8 +211,13 @@ class BootstrapTests(unittest.TestCase):
             return doc
 
         self.frappe.get_doc.side_effect = get_doc
+        self.custom_docperm = Mock()
+        self.frappe.get_meta.return_value.fields = [
+            SimpleNamespace(fieldname=name, fieldtype="Check") for name in ("create", "read", "export", "mask")]
+        self.frappe.get_meta.return_value.fields.append(SimpleNamespace(fieldname="role", fieldtype="Link"))
         self.permissions = Mock()
         modules = {"frappe": self.frappe, "frappe.permissions": self.permissions,
+                   "frappe.core.doctype.custom_docperm.custom_docperm": self.custom_docperm,
                    "erpnext.setup.setup_wizard.setup_wizard": Mock()}
         env = {key: f"test-only-{key}" for key in
                ("WAREHOUSE_ADMIN", "DB_ROOT_PASSWORD", "CLERK_SECRET", "STOCK_SECRET", "BUYER_SECRET")}
@@ -253,8 +258,8 @@ class BootstrapTests(unittest.TestCase):
         self.assertEqual([c for c in self.permissions.add_permission.call_args_list if c.args[0] == "Item"
                           and c.args[1] == "Juniper Item Creator"],
                          [call("Item", "Juniper Item Creator", 0, "create")])
-        self.assertFalse(any(c.args[1] == "Juniper Item Creator"
-                             for c in self.permissions.update_permission_property.call_args_list))
+        self.custom_docperm.update_custom_docperm.assert_called_once_with(
+            self.permissions.add_permission.return_value, {"create": 1, "read": 0, "export": 0, "mask": 0})
         self.assertNotIn(writer["email"], [v["user"] for v, _ in self.documents("User Permission")])
 
     def test_writer_rejects_colliding_fixture_secret(self):
