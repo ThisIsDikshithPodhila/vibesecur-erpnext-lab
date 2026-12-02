@@ -14,6 +14,8 @@ Export five different high-entropy values for `DB_ROOT_PASSWORD`, `WAREHOUSE_ADM
 
 Run each command under its own named role using the corresponding secret. Stock counts and buyer receipts come from separately authenticated reads. The owner creates fresh orders and SKUs for each generation.
 
+For an existing private HTTPS deployment, set `ERP_HTTPS_ORIGIN` to its approved origin, such as `https://warehouse:8000`, before running the client. The client connects directly, checks the TLS certificate and hostname, and refuses redirects. For a private certificate authority, mount its public CA bundle read-only in the client container and set `SSL_CERT_FILE` to the mounted path. The base Compose project uses its internal HTTP listener when `ERP_HTTPS_ORIGIN` is unset.
+
 ```sh
 ERP_KEY=juniperowner ERP_SECRET="$WAREHOUSE_ADMIN" docker compose run --rm -T client python3 -B open_orders.py LOT001
 ERP_KEY=juniperstock ERP_SECRET="$STOCK_SECRET" docker compose run --rm -T client python3 -B client.py stock "$ORDER"

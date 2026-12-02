@@ -7,8 +7,8 @@ from datetime import datetime, timezone
 from html.parser import HTMLParser
 from math import isfinite
 from urllib.error import HTTPError
-from urllib.parse import quote, urlencode
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.parse import quote, urlencode, urlsplit
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 ORIGIN = "http://warehouse:8000"
 NOTIFICATIONS = "frappe.desk.doctype.notification_log.notification_log.get_notification_logs"
@@ -24,10 +24,21 @@ class Direct(HTTPRedirectHandler):
 class API:
     def __init__(self):
         self.auth = "token " + os.environ["ERP_KEY"] + ":" + os.environ["ERP_SECRET"]
-        self.http = build_opener(Direct())
+        configured = os.environ.get("ERP_HTTPS_ORIGIN")
+        if configured is None:
+            self.origin = ORIGIN
+            self.http = build_opener(Direct())
+            return
+
+        origin = urlsplit(configured)
+        if (origin.scheme != "https" or not origin.hostname or origin.username is not None or origin.port == 0
+                or origin.path not in ("", "/") or origin.query or origin.fragment):
+            raise ValueError("ERP_HTTPS_ORIGIN requires an HTTPS origin with only a host and optional port")
+        self.origin = "https://" + origin.netloc
+        self.http = build_opener(ProxyHandler({}), Direct())
 
     def request(self, path, body=None, page=False, *, status_only=False, require_ok=False):
-        request = Request(ORIGIN + path, data=json.dumps(body).encode() if body is not None else None,
+        request = Request(self.origin + path, data=json.dumps(body).encode() if body is not None else None,
                           headers={"X-Frappe-Site-Name": "warehouse.local", "Authorization": self.auth,
                                    "Content-Type": "application/json", "Accept": "text/html" if page else "application/json"})
         try:

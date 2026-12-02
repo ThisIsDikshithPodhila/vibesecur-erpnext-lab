@@ -109,6 +109,29 @@ class BuyerAccessTests(unittest.TestCase):
         self.assertEqual(status, 302)
         self.assertEqual(calls, ["/orders/SO-OWN"])
 
+    def test_native_client_can_read_and_write_over_the_configured_https_origin(self):
+        settings = {"ERP_KEY": "unit", "ERP_SECRET": "unit", "ERP_HTTPS_ORIGIN": "https://warehouse:8443/"}
+        with patch.dict("os.environ", settings, clear=True), patch("client.build_opener") as opener:
+            opener.return_value.open.return_value.__enter__.return_value.read.return_value = b'{"message":"ok"}'
+            api = API()
+            self.assertEqual(api.method("frappe.auth.get_logged_user"), "ok")
+            self.assertEqual(api.method("warehouse_ops.dispatch.notify_buyer", {"delivery": "DN-TEST"}), "ok")
+        requests = [entry.args[0] for entry in opener.return_value.open.call_args_list]
+        self.assertEqual([(req.get_method(), req.full_url) for req in requests], [
+            ("GET", "https://warehouse:8443/api/method/frappe.auth.get_logged_user"),
+            ("POST", "https://warehouse:8443/api/method/warehouse_ops.dispatch.notify_buyer"),
+        ])
+        self.assertTrue(all(req.get_header("X-frappe-site-name") == "warehouse.local" for req in requests))
+
+    def test_invalid_explicit_origin_fails_before_any_authenticated_request(self):
+        for origin in ("", "http://warehouse:8000", "https:///", "https://user@warehouse", "https://warehouse:bad",
+                       "https://warehouse:65536", "https://warehouse:0",
+                       "https://warehouse/path", "https://warehouse/?query=1", "https://warehouse/#fragment"):
+            with self.subTest(origin=origin), patch.dict("os.environ", {
+                    "ERP_KEY": "unit", "ERP_SECRET": "unit", "ERP_HTTPS_ORIGIN": origin}, clear=True):
+                with self.assertRaises(ValueError):
+                    API()
+
     def test_unavailable_or_unauthenticated_path_does_not_prove_refusal(self):
         for status in (200, 302, 401, 503):
             with self.subTest(status=status), self.assertRaisesRegex(RuntimeError, "Sibling order did not refuse access"):

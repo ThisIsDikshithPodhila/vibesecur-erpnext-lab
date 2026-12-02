@@ -25,7 +25,7 @@ services:
     image: python:3.12-bookworm@sha256:4209fae09a3e20afd863e528bfddc235da5fd5977983e1996cd54cc9a72e6267
     working_dir: /customer
     volumes: [./customer:/customer:ro]
-    environment: [ERP_KEY, ERP_SECRET]
+    environment: [ERP_KEY, ERP_SECRET, ERP_HTTPS_ORIGIN, SSL_CERT_FILE]
 volumes:
   database: {}
   sites: {}
