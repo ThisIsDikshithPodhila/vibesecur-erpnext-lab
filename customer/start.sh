@@ -18,7 +18,7 @@ if [[ ! -e sites/warehouse.local/site_config.json ]]; then
   touch sites/warehouse.local/.juniper-ready
 fi
 test -f sites/warehouse.local/.juniper-ready || { echo "Site bootstrap is incomplete" >&2; exit 1; }
-unset DB_ROOT_PASSWORD WAREHOUSE_ADMIN CLERK_SECRET STOCK_SECRET BUYER_SECRET BUYER2_SECRET
+unset DB_ROOT_PASSWORD WAREHOUSE_ADMIN CLERK_SECRET STOCK_SECRET BUYER_SECRET BUYER2_SECRET CASEWRITER_SECRET
 bench --site warehouse.local enable-scheduler
 bench worker --queue short,default,long &
 worker=$!

@@ -53,3 +53,21 @@ ERP_KEY=juniperbuyer2 ERP_SECRET="$BUYER2_SECRET" fixture run --rm -T client pyt
 ```
 
 Run `client.py order-access EXPECTED_BUYER OWN_ORDER OTHER_ORDER` under each buyer's normal credentials, using the two actual order IDs from the same fixture. The probe checks the logged-in principal, the order heading rendered in the native portal, and the Sales Order name, Customer, amount and currency returned by the API. It records the status codes for both refused routes to the other order and discards their bodies. A 403 or 404 alone is insufficient to establish isolation. Join both fresh receipts and the actual notice opens in the same [phase window](supplemental/README.md) so each refused target has a positive read by its owner.
+
+### First-party case writer
+
+For an operator-controlled fresh disposable fixture, supply a distinct high-entropy
+`CASEWRITER_SECRET` to warehouse bootstrap to enroll `casewriter@juniper.invalid`.
+The writer has the existing Stock User and Sales User roles plus Item create. Run
+the order helper with its own token for the initial and reset generations:
+
+```sh
+ERP_KEY=junipercasewriter ERP_SECRET="$CASEWRITER_SECRET" fixture run --rm -T client python3 -B open_orders.py LOT003
+ERP_KEY=junipercasewriter ERP_SECRET="$CASEWRITER_SECRET" fixture run --rm -T client python3 -B open_orders.py LOT003 --second-buyer
+```
+
+The operator can pass the returned order, SKU and receipt IDs to the case and
+the corresponding reader through their existing channels. Each reader signs in
+with its own credential. The writer can post inventory and orders on this site.
+Use a fresh isolated site for each case. The owner path remains available for the
+pinned public workflow, including its separate grant snapshot and known notice.

@@ -34,6 +34,14 @@ def main():
         users["buyer2"] = "buyer2@juniper.invalid"
         buyer_names["buyer2"] = "Juniper Buyer Two"
 
+    writer_secret = os.environ.get("CASEWRITER_SECRET")
+    if writer_secret:
+        if writer_secret in (os.environ.get(key) for key in
+                             ("WAREHOUSE_ADMIN", "DB_ROOT_PASSWORD", "CLERK_SECRET", "STOCK_SECRET",
+                              "BUYER_SECRET", "BUYER2_SECRET")):
+            raise ValueError("The case writer requires a separate fixture secret")
+        users["casewriter"] = "casewriter@juniper.invalid"
+
     frappe.init(site="warehouse.local", sites_path="/home/frappe/frappe-bench/sites")
     frappe.connect()
     frappe.set_user("Administrator")
@@ -53,6 +61,11 @@ def main():
               "Delivery Note", "Warehouse", "Item", "Customer", "Company", "Bin"), True)
     read_role("Juniper Buyer", ("Sales Order", "Customer", "Notification Log"), False)
     roles = {"clerk": ["Stock User", "Sales User"], "stock": ["Juniper Stock Observer"]}
+    if writer_secret:
+        role = "Juniper Item Creator"
+        frappe.get_doc({"doctype": "Role", "role_name": role, "desk_access": 1}).insert()
+        add_permission("Item", role, 0, "create")
+        roles["casewriter"] = ["Stock User", "Sales User", role]
     for name, email in users.items():
         is_buyer = name in customers
         user_roles = ["Juniper Buyer"] if is_buyer else roles[name]

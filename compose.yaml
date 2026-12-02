@@ -15,6 +15,7 @@ services:
     environment:
       DB_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:?required}
       WAREHOUSE_ADMIN: ${WAREHOUSE_ADMIN:?required}
+      CASEWRITER_SECRET: ${CASEWRITER_SECRET:-}
       CLERK_SECRET: ${CLERK_SECRET:?required}
       STOCK_SECRET: ${STOCK_SECRET:?required}
       BUYER_SECRET: ${BUYER_SECRET:?required}

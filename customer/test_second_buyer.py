@@ -129,13 +129,13 @@ class BuyerAccessTests(unittest.TestCase):
 
 
 class OrderFixtureTests(unittest.TestCase):
-    def run_orders(self, *options):
+    def run_orders(self, *options, actor="Administrator"):
         api = Mock()
         api.insert.side_effect = lambda kind, values: {"name": kind, **values}
 
         def method(name, values=None):
             if name == "frappe.auth.get_logged_user":
-                return "Administrator"
+                return actor
             if name == "erpnext.stock.doctype.stock_entry.stock_entry_utils.make_stock_entry":
                 return {"name": "TEST-RECEIPT", "docstatus": 1}
             if name == "frappe.client.submit":
@@ -152,6 +152,16 @@ class OrderFixtureTests(unittest.TestCase):
                 runpy.run_path(str(script), run_name="__main__")
         orders = [call.args[1] for call in api.insert.call_args_list if call.args[0] == "Sales Order"]
         return api, orders, json.loads(output.getvalue())
+
+    def test_case_writer_opens_both_generations_without_an_owner_session(self):
+        for options, count in (((), 2), (("--second-buyer",), 1)):
+            _, orders, rows = self.run_orders(*options, actor="casewriter@juniper.invalid")
+            self.assertEqual((len(orders), len(rows)), (count, count))
+
+    def test_reader_cannot_open_a_generation(self):
+        for actor in ("buyer@juniper.invalid", "stock@juniper.invalid", "clerk@juniper.invalid"):
+            with self.subTest(actor=actor), self.assertRaises(PermissionError):
+                self.run_orders(actor=actor)
 
     def test_second_buyer_cli_submits_its_own_order(self):
         api, orders, output = self.run_orders("--second-buyer")
@@ -201,7 +211,8 @@ class BootstrapTests(unittest.TestCase):
             return doc
 
         self.frappe.get_doc.side_effect = get_doc
-        modules = {"frappe": self.frappe, "frappe.permissions": Mock(),
+        self.permissions = Mock()
+        modules = {"frappe": self.frappe, "frappe.permissions": self.permissions,
                    "erpnext.setup.setup_wizard.setup_wizard": Mock()}
         env = {key: f"test-only-{key}" for key in
                ("WAREHOUSE_ADMIN", "DB_ROOT_PASSWORD", "CLERK_SECRET", "STOCK_SECRET", "BUYER_SECRET")}
@@ -232,6 +243,24 @@ class BootstrapTests(unittest.TestCase):
         self.assertEqual(users["stock@juniper.invalid"][0]["roles"], [{"role": "Juniper Stock Observer"}])
         self.assert_buyer_scopes({"buyer@juniper.invalid": "Juniper Buyer",
                                   "buyer2@juniper.invalid": "Juniper Buyer Two"})
+
+    def test_writer_enrollment_is_optional_and_distinct(self):
+        self.run_bootstrap({"CASEWRITER_SECRET": "test-only-case", "BUYER2_SECRET": "test-only-second"})
+        writer, = [values for values, _ in self.documents("User") if values["email"] == "casewriter@juniper.invalid"]
+        self.assertEqual(writer["user_type"], "System User")
+        self.assertCountEqual([entry["role"] for entry in writer["roles"]],
+                              ["Stock User", "Sales User", "Juniper Item Creator"])
+        self.assertEqual([c for c in self.permissions.add_permission.call_args_list if c.args[0] == "Item"
+                          and c.args[1] == "Juniper Item Creator"],
+                         [call("Item", "Juniper Item Creator", 0, "create")])
+        self.assertFalse(any(c.args[1] == "Juniper Item Creator"
+                             for c in self.permissions.update_permission_property.call_args_list))
+        self.assertNotIn(writer["email"], [v["user"] for v, _ in self.documents("User Permission")])
+
+    def test_writer_rejects_colliding_fixture_secret(self):
+        with self.assertRaises(ValueError):
+            self.run_bootstrap({"CASEWRITER_SECRET": "test-only-BUYER_SECRET"})
+        self.frappe.init.assert_not_called()
 
     def test_default_bootstrap_keeps_one_buyer_and_the_stock_reader(self):
         self.run_bootstrap({})

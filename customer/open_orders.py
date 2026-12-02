@@ -10,8 +10,8 @@ def open_orders(generation, *, second_buyer=False):
     if not re.fullmatch(r"[A-Z0-9]{3,16}", generation):
         raise ValueError("Use a new alphanumeric generation of 3 to 16 upper-case characters")
     api = API()
-    if api.method("frappe.auth.get_logged_user") != "Administrator":
-        raise PermissionError("Fixture owner required")
+    if api.method("frappe.auth.get_logged_user") not in ("Administrator", "casewriter@juniper.invalid"):
+        raise PermissionError("Fixture owner or enrolled case writer required")
     customer = "Juniper Buyer"
     lines = (("BOLT", 10, 5, 25), ("KIT", 8, 3, 41))
     if second_buyer:
